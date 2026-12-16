@@ -1,0 +1,811 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laravel double-entry ledger</title>
+<meta name="claude:search" content="Project site for a Laravel package: a double-entry, multi-currency ledger with sealed entries, month-end close and a checker. A guided eight-step story with sample data shows top-ups, payments, a refused payment, a double click, a correction, a month-end close and two kinds of tampering, explained in plain words, bookkeeping terms or code. It also lists the GitHub Actions test matrix. White bulletin style with a deep teal accent, like an interactive explainer or package landing page.">
+<meta name="description" content="A double-entry, multi-currency ledger for Laravel. Every movement is written twice, every entry is sealed to the one before it, and closed months stay closed.">
+<link rel="canonical" href="https://ikidnapmyself.github.io/laravel-double-entry-ledger/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Laravel double-entry ledger, tamper-evident and multi-currency">
+<meta property="og:description" content="Every movement written twice, every entry sealed to the last, every closed month signed. Watch one month or try it in your browser.">
+<meta property="og:url" content="https://ikidnapmyself.github.io/laravel-double-entry-ledger/">
+<meta name="twitter:card" content="summary">
+<meta name="theme-color" content="#0b5d63">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b5d63'/%3E%3Cpath d='M9 10h14M9 16h14M9 22h8' stroke='white' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Libre+Caslon+Text:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1416);--ink:light-dark(#14161a,#e4ebec);--soft:light-dark(#5a6068,#9aa6a8);--rule:light-dark(#dfe2e5,#243236);--panel:light-dark(#f4f6f6,#121c1f);--teal:light-dark(#0b5d63,#62b6bc);--tealbg:light-dark(#0b5d63,#0f3c40);--tint:light-dark(#e6f1f1,#123236);--onteal:#ffffff;--bad:light-dark(#b3261e,#ff8a80);--badbg:light-dark(#fdecea,#3a1714);--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Libre Caslon Text",Georgia,serif;font-weight:400;line-height:1.08;margin:0}
+h1{font-size:clamp(32px,4.6vw,50px);max-width:20ch}
+h2{font-size:clamp(28px,3.4vw,40px);max-width:24ch}
+h3{font-size:18px;margin:0 0 8px;line-height:1.3}
+p{margin:0 0 12px;max-width:68ch}
+a{color:var(--teal)}
+code,pre,.mono{font-family:var(--mono)}
+code{font-size:.92em;overflow-wrap:anywhere}
+pre{overflow-x:auto;margin:0;background:var(--panel);border:1px solid var(--rule);border-radius:6px;padding:14px;font-size:14px;line-height:1.5}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+nav{border-bottom:1px solid var(--rule)}
+nav .wrap{display:flex;flex-wrap:wrap;gap:8px 22px;align-items:center}
+nav b{font-family:"Libre Caslon Text",Georgia,serif;font-weight:700;font-size:18px;margin-right:auto}
+nav a{text-decoration:none;color:var(--ink);font-weight:500}
+nav a:hover{color:var(--teal)}
+.install{display:flex;gap:8px}
+.install code{flex:1;display:flex;align-items:center;background:var(--panel);border:1px solid var(--rule);border-radius:6px;padding:10px 12px;font-size:14px}
+button,select,input{font:inherit;font-size:16px;color:inherit}
+button{min-height:44px;border-radius:6px;border:1px solid var(--rule);background:var(--bg);padding:8px 14px;cursor:pointer;font-weight:500}
+button:hover{border-color:var(--teal);color:var(--teal)}
+button.main{background:var(--teal);border-color:var(--teal);color:var(--onteal)}
+button.main:hover{filter:brightness(1.08);color:var(--onteal)}
+button.warn:hover{border-color:var(--bad);color:var(--bad)}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+select,input{min-height:44px;border:1px solid var(--rule);border-radius:6px;background:var(--bg);padding:8px 10px;width:100%}
+label{font-size:14px;color:var(--soft);display:block;margin-bottom:4px}
+.bar{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:space-between;margin-bottom:18px}
+.seg{display:inline-flex;border:1px solid var(--rule);border-radius:8px;padding:3px;background:var(--panel)}
+.seg button{border:0;background:transparent;min-height:40px;border-radius:6px}
+.seg button[aria-pressed=true]{background:var(--teal);color:var(--onteal)}
+.nav2{display:flex;gap:8px;align-items:center}
+.nav2 span{color:var(--soft);font-size:14px;margin-right:4px}
+.tour{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:24px}
+.card{background:var(--tint);border-radius:10px;padding:20px}
+.card .n{font-size:14px;color:var(--teal);font-weight:600;margin-bottom:4px}
+.card h3{font-family:"Libre Caslon Text",Georgia,serif;font-weight:400;font-size:clamp(22px,2.4vw,28px)}
+.card p{font-size:16px}
+.card pre{background:var(--bg);margin-bottom:12px}
+.res{border-left:4px solid var(--teal);background:var(--bg);padding:8px 12px;font-size:15px;border-radius:0 6px 6px 0}
+.res.bad{border-color:var(--bad)}
+.res b{display:block}
+ol.steps{list-style:none;margin:16px 0 0;padding:0;display:grid;gap:2px}
+ol.steps button{width:100%;text-align:left;border:0;border-radius:6px;background:transparent;display:grid;grid-template-columns:28px minmax(0,1fr);gap:8px;font-weight:400;padding:8px 10px}
+ol.steps button:hover{background:var(--panel);color:inherit}
+ol.steps button[aria-current=step]{background:var(--panel);font-weight:600}
+ol.steps i{font-style:normal;color:var(--soft);font-variant-numeric:tabular-nums}
+ol.steps .done i{color:var(--teal)}
+.book{border:1px solid var(--rule);border-radius:10px;overflow:hidden}
+.book h3{padding:14px 16px 0;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:baseline}
+.book h3 small{font-weight:400;font-size:13px;color:var(--soft)}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;color:var(--soft);font-size:13px}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.tx td{border-bottom:0}
+tr.first td{border-top:1px solid var(--rule)}
+tbody tr.first:first-child td{border-top:0}
+tr.sel td{background:var(--tint)}
+tr.broken td{background:var(--badbg)}
+tr.broken td.seal{color:var(--bad)}
+tr.tx{cursor:pointer}
+tr.close td{background:var(--tealbg);color:var(--onteal);font-size:13px;border-top:1px solid var(--rule)}
+td.seal{font-family:var(--mono);font-size:12px;color:var(--soft);white-space:nowrap}
+td .sub{display:block;font-size:12px;color:var(--soft)}
+.neg{color:var(--bad)}
+.side{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:16px}
+.pane{border:1px solid var(--rule);border-radius:10px;padding:14px 16px}
+.bal{display:grid;gap:6px;font-size:15px}
+.bal div{display:flex;justify-content:space-between;gap:8px}
+.bal .tot{border-top:1px solid var(--rule);padding-top:6px;color:var(--soft);font-size:14px}
+.ok{color:var(--teal);font-weight:600}
+.fail{color:var(--bad);font-weight:600}
+.fails{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:6px}
+.fails li{background:var(--badbg);color:var(--bad);border-radius:4px;padding:6px 10px;font-size:14px}
+.teal{background:var(--tealbg);color:var(--onteal)}
+.teal h2,.teal p{color:var(--onteal)}
+.ideas{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;margin-top:28px}
+.ideas div{border-top:3px solid rgba(255,255,255,.85);padding-top:14px}
+.ideas b{display:block;font-size:19px;margin-bottom:6px}
+.ideas span{opacity:.9;display:block}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px 56px;align-items:start}
+.gloss td:first-child{font-weight:600}
+.codehead{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:18px 0 8px}
+.codehead span{font-weight:600}
+.matrix td{font-size:14px}.matrix td:not(:first-child){color:var(--teal)}
+.cmds td:first-child{font-family:var(--mono);white-space:nowrap}
+.note{font-size:13px;color:var(--soft);margin-top:12px}
+footer{border-top:1px solid var(--rule);font-size:14px;color:var(--soft)}
+footer .wrap{display:flex;flex-wrap:wrap;gap:8px 24px;justify-content:space-between}
+.hero{text-align:center;padding-block:clamp(48px,8vw,112px) clamp(24px,4vw,48px)}
+.hero h1{margin:0 auto;max-width:18ch;font-size:clamp(34px,5.4vw,60px)}
+.lede{font-size:clamp(19px,2.2vw,24px);color:var(--soft);margin:20px auto 0;max-width:34ch;line-height:1.4}
+.ctas{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;margin:28px 0 22px}
+.btn{display:inline-flex;align-items:center;min-height:48px;padding:10px 24px;border-radius:999px;border:1px solid var(--teal);color:var(--teal);text-decoration:none;font-weight:600}
+.btn.main{background:var(--teal);color:var(--onteal)}
+.btn:hover{filter:brightness(1.08)}
+.hero .install{max-width:620px;margin:0 auto;text-align:left}
+.fine{font-size:14px;color:var(--soft);margin:10px auto 0}
+.head{text-align:center;margin-bottom:24px}
+.head h2{margin:0 auto}
+.head p{margin:12px auto 20px;color:var(--soft);font-size:18px}
+.modes{display:inline-flex;background:var(--panel);border:1px solid var(--rule);border-radius:999px;padding:4px}
+.modes button{border:0;border-radius:999px;background:transparent;min-height:44px;padding:8px 22px;font-weight:600}
+.modes button[aria-selected=true]{background:var(--teal);color:var(--onteal)}
+#tryCol{display:grid;gap:14px;align-content:start}
+.tcard{border:1px solid var(--rule);border-radius:14px;padding:18px;display:grid;gap:12px;background:var(--bg)}
+.tcard h3{margin:0;font-size:19px}
+.tcard p{margin:0;font-size:15px;color:var(--soft)}
+.tcard label{margin:0}
+.tcard.cheat{border-color:color-mix(in srgb,var(--bad) 40%,var(--rule))}
+.pick{display:flex;flex-wrap:wrap;gap:8px}
+.pick button{border-radius:999px;min-height:40px;padding:6px 16px}
+.pick button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.acts{display:flex;flex-wrap:wrap;gap:8px}
+.acts>*{flex:1 1 160px}
+.acts select{flex:2 1 200px}
+.wide{width:100%}
+.linkb{border:0;background:none;color:var(--teal);padding:4px 0;min-height:44px;text-align:left;text-decoration:underline;text-underline-offset:3px}
+.tip{font-size:14px!important}
+.toast{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom,0px));transform:translateX(-50%);width:min(560px,calc(100% - 32px));background:var(--ink);color:var(--bg);border-radius:14px;padding:14px 18px;box-shadow:0 12px 40px rgba(0,0,0,.25);z-index:10;font-size:15px}
+.toast b{display:block}
+.toast.bad{background:var(--bad);color:#fff}
+tr.new td{animation:flash 1.6s ease-out}
+@keyframes flash{from{background:color-mix(in srgb,var(--teal) 30%,transparent)}to{background:transparent}}
+@media(prefers-reduced-motion:reduce){tr.new td{animation:none}}
+[hidden]{display:none!important}
+@media(max-width:960px){.tour,.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){.ideas,.side{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px}.stack td{display:flow-root;border:0;padding:3px 10px;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--soft)}.stack td:empty{display:none}.stack tr.close td{padding-inline-start:10px}.stack tr.close td::before{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<nav class="band" style="padding-block:14px">
+  <div class="wrap">
+    <b>laravel-double-entry-ledger</b>
+    <a href="#story" data-mode-link="story">The story</a>
+    <a href="#try" data-mode-link="try">Try it</a>
+    <a href="#words">Words</a>
+    <a href="#start">For developers</a>
+    <a href="#checks">Checks</a>
+    <a href="https://github.com/ikidnapmyself/laravel-double-entry-ledger">GitHub</a>
+  </div>
+</nav>
+
+<header class="band hero">
+  <div class="wrap">
+    <h1>Laravel double-entry ledger, tamper-evident and multi-currency</h1>
+    <p class="lede">Every cent has a source. Every change leaves a trace. Every closed month stays closed.</p>
+    <div class="ctas">
+      <a class="btn main" href="#story" data-mode-link="story">Watch how it works</a>
+      <a class="btn" href="#try" data-mode-link="try">Try it yourself</a>
+    </div>
+    <div class="install">
+      <code id="cmd">composer require ikidnapmyself/laravel-double-entry-ledger</code>
+      <button type="button" id="copycmd">Copy</button>
+    </div>
+    <p class="fine">For Laravel 13 and PHP 8.4 or newer. MIT licensed.</p>
+  </div>
+</header>
+
+<section class="band" id="story">
+  <div class="wrap">
+    <span id="try"></span>
+    <div class="head">
+      <h2 id="modeh">One month in a small app.</h2>
+      <p id="modep">Ann and Bob prepay credit in an app. Follow eight moments, from a first top-up to a forger who almost gets away with it.</p>
+      <div class="modes" role="tablist" aria-label="How to explore">
+        <button type="button" role="tab" id="tab-story" data-mode="story" aria-selected="true">Watch the story</button>
+        <button type="button" role="tab" id="tab-try" data-mode="try" aria-selected="false">Try it yourself</button>
+      </div>
+    </div>
+    <div class="bar">
+      <div class="seg" role="group" aria-label="Explain it as">
+        <button type="button" data-view="plain" aria-pressed="true">Plain words</button>
+        <button type="button" data-view="book" aria-pressed="false">Bookkeeper</button>
+        <button type="button" data-view="dev" aria-pressed="false">Developer</button>
+      </div>
+      <div class="nav2" id="nav2">
+        <span id="count"></span>
+        <button type="button" id="prev">Back</button>
+        <button type="button" class="main" id="next">Next step</button>
+      </div>
+    </div>
+
+    <div class="tour">
+      <div id="storyCol">
+        <div class="card" aria-live="polite">
+          <div class="n" id="stepn"></div>
+          <h3 id="stept"></h3>
+          <div id="stepx"></div>
+          <div id="res"></div>
+        </div>
+        <ol class="steps" id="steps"></ol>
+      </div>
+      <div id="tryCol" hidden>
+        <div class="tcard">
+          <h3>Move money</h3>
+          <div class="pick" role="group" aria-label="Whose wallet" id="whop"></div>
+          <div class="pick" role="group" aria-label="Currency" id="curp"></div>
+          <div class="pick" role="group" aria-label="Amount" id="amtp"></div>
+          <div class="acts">
+            <button type="button" class="main" id="add"></button>
+            <button type="button" id="pay"></button>
+          </div>
+          <button type="button" class="linkb" id="again" hidden></button>
+        </div>
+        <div class="tcard">
+          <h3>Fix a mistake</h3>
+          <p>A top-up is never deleted. Reversing it adds the opposite entry, so the mistake and the fix both stay on record.</p>
+          <label for="revsel">Top-up to reverse</label>
+          <div class="acts"><select id="revsel"></select><button type="button" id="undo">Reverse</button></div>
+        </div>
+        <div class="tcard">
+          <h3>End the month</h3>
+          <p>Checks everything, saves the balances, signs the last seal and keeps a copy outside the database.</p>
+          <button type="button" class="main wide" id="close"></button>
+        </div>
+        <div class="tcard cheat">
+          <h3>Try to cheat</h3>
+          <p>You have access to the database. Pick an entry and change it.</p>
+          <label for="cheatsel">Entry to change</label>
+          <select id="cheatsel"></select>
+          <div class="acts">
+            <button type="button" class="warn" id="edit">Double the amount</button>
+            <button type="button" class="warn" id="forge">Double it and cover the tracks</button>
+          </div>
+          <p class="tip" id="tip"></p>
+        </div>
+        <div class="acts"><button type="button" id="reset">Start over</button><button type="button" id="clean">Empty ledger</button></div>
+      </div>
+
+      <div>
+        <div class="book">
+          <h3>The ledger <small id="booksub"></small></h3>
+          <div class="scroll"><table class="stack"><thead id="bookhead"></thead><tbody id="bookrows"></tbody></table></div>
+        </div>
+        <div class="side">
+          <div class="pane">
+            <h3>Balances</h3>
+            <div class="bal" id="bal"></div>
+          </div>
+          <div class="pane">
+            <h3>The checker</h3>
+            <div id="check"></div>
+          </div>
+        </div>
+        <p class="note">Sample data: Ann and Bob are made-up members of an app where people prepay credit. Everything runs in your browser with the package's own rules: two sides that add up to zero, SHA-256 seals, and an Ed25519 signature at month end where your browser supports it. Nothing is stored.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band teal">
+  <div class="wrap">
+    <h2>Three ideas carry the whole package</h2>
+    <div class="ideas">
+      <div><b>Every movement has two sides</b><span>Money always comes from one account and goes to another. Both lines are written together and add up to zero in each currency, so money can't appear or vanish.</span></div>
+      <div><b>Each entry is sealed to the last</b><span>Every entry gets a seal, a fingerprint of its contents plus the seal before it. Change one old entry and every seal after it stops matching.</span></div>
+      <div><b>Closed months stay closed</b><span>At month end the last seal is signed and copied somewhere outside the database. Even someone who rewrites every seal can't make history match that copy.</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="words">
+  <div class="wrap two">
+    <div>
+      <h2>The same thing has three names</h2>
+      <p style="margin-top:14px">Developers, bookkeepers and everyone else describe the same records differently. This is how the words line up.</p>
+      <p>Bookkeepers: the package stores signed amounts in the smallest unit, such as cents. Read plus as debit and minus as credit and every entry is a journal entry with equal debits and credits. Which accounts are assets or liabilities is up to your chart of accounts.</p>
+      <p class="note">The package helps with record-keeping rules such as GoBD or NF525. It doesn't make an app compliant with them on its own.</p>
+    </div>
+    <div class="scroll"><table class="gloss stack">
+      <thead><tr><th>Plain words</th><th>Bookkeeping</th><th>In the package</th></tr></thead>
+      <tbody id="gloss"></tbody>
+    </table></div>
+  </div>
+</section>
+
+<section class="band" id="start" style="background:var(--panel)">
+  <div class="wrap two">
+    <div>
+      <h2>For developers: a movement is one small class</h2>
+      <p style="margin-top:14px">Name your ledgers in <code>config/ledger.php</code>. Every account names its ISO 4217 currency when it's created, and any Eloquent model can own one.</p>
+      <div class="codehead"><span>Install</span><button type="button" data-copy="c1">Copy</button></div>
+      <pre id="c1">composer require ikidnapmyself/laravel-double-entry-ledger
+php artisan vendor:publish --tag=ledger-config
+php artisan migrate</pre>
+      <div class="codehead"><span>Post and check</span><button type="button" data-copy="c3">Copy</button></div>
+      <pre id="c3">$transaction = app(LedgerWriter::class)->post(new Grant($user, 1000));
+
+app(Verifier::class)->verify(); // [] when everything checks out</pre>
+      <h3 style="margin-top:24px">Commands</h3>
+      <div class="scroll"><table class="cmds"><tbody>
+        <tr><td>ledger:verify</td><td>Recompute every seal and check the rules.</td></tr>
+        <tr><td>ledger:close-period</td><td>Close finished periods, sign their heads and copy them out.</td></tr>
+        <tr><td>ledger:reverse</td><td>Reverse one transaction, with a reason.</td></tr>
+        <tr><td>ledger:keygen</td><td>Make an Ed25519 key pair for signing.</td></tr>
+      </tbody></table></div>
+      <p class="note">Periods can be ISO weeks, months, quarters, years or none. Tested on SQLite, MySQL and PostgreSQL, with concurrency tests on the last two.</p>
+    </div>
+    <div>
+      <div class="codehead" style="margin-top:0"><span>app/Ledger/Grant.php</span><button type="button" data-copy="c2">Copy</button></div>
+      <pre id="c2">final class Grant extends Posting
+{
+    public function __construct(private User $user, private int $cents) {}
+
+    public function ledger(): string
+    {
+        return 'general';
+    }
+
+    public function type(): string
+    {
+        return 'grant';
+    }
+
+    public function idempotencyKey(): string
+    {
+        return "grant:{$this->user->id}";
+    }
+
+    public function lines(Accounts $accounts): array
+    {
+        return [
+            new Line($accounts->system('issuance', 'EUR', allowsNegative: true), -$this->cents),
+            new Line($accounts->of($this->user, 'wallet', 'EUR'), $this->cents),
+        ];
+    }
+}</pre>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="checks">
+  <div class="wrap two">
+    <div>
+      <h2>Checked by GitHub Actions on every push</h2>
+      <p style="margin-top:14px">Each pull request runs the full test suite on three PHP versions against three databases. On MySQL and PostgreSQL that includes concurrency tests: separate processes post to the same accounts at once, and nothing may deadlock, double-spend or break a seal.</p>
+      <p>A separate job checks code style with Pint and types with PHPStan at level 8.</p>
+      <p><a href="https://github.com/ikidnapmyself/laravel-double-entry-ledger/actions/workflows/ci.yml"><img id="badge" src="https://github.com/ikidnapmyself/laravel-double-entry-ledger/actions/workflows/ci.yml/badge.svg" alt="CI status" height="20"></a></p>
+      <p><a href="https://github.com/ikidnapmyself/laravel-double-entry-ledger/actions">See every run on GitHub</a></p>
+    </div>
+    <div>
+      <div class="scroll"><table class="matrix">
+        <thead><tr><th>Job</th><th>SQLite</th><th>MySQL 8.4</th><th>PostgreSQL 17</th></tr></thead>
+        <tbody id="matrix"></tbody>
+      </table></div>
+      <p class="note">Each cell is one job in <code>.github/workflows/ci.yml</code>. The ✓ shows what the job covers, not a live result; the badge and the Actions page show live results.</p>
+    </div>
+  </div>
+</section>
+
+<footer class="band" style="padding-block:24px">
+  <div class="wrap">
+    <span>MIT licensed.</span>
+    <a href="https://github.com/ikidnapmyself/laravel-double-entry-ledger">github.com/ikidnapmyself/laravel-double-entry-ledger</a>
+  </div>
+</footer>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<script>
+{
+const $ = s => document.querySelector(s);
+const GENESIS = '0'.repeat(64);
+const enc = new TextEncoder();
+const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+const sha = async s => hex(await crypto.subtle.digest('SHA-256', enc.encode(s)));
+const sortKeys = v => Array.isArray(v) ? v.map(sortKeys) : (v && typeof v === 'object') ? Object.keys(v).sort().reduce((o, k) => (o[k] = sortKeys(v[k]), o), {}) : v;
+const encode = v => JSON.stringify(sortKeys(v));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const seal = h => h.slice(0, 8);
+const people = {ann: 'Ann', bob: 'Bob'};
+const sysNames = {topups: 'Top-ups', sales: 'Sales'};
+const months = ['November', 'December', 'January', 'February', 'March', 'April'];
+const digits = c => new Intl.NumberFormat('en', {style: 'currency', currency: c}).resolvedOptions().maximumFractionDigits;
+const money = (minor, c, sign = false) => {
+  const s = new Intl.NumberFormat('en', {style: 'currency', currency: c}).format(Math.abs(minor) / 10 ** digits(c));
+  return (minor < 0 ? '−' : sign && minor > 0 ? '+' : '') + s;
+};
+const short$ = (minor, c) => money(minor, c).replace(/[.,]00$/, "");
+const accName = a => a.owner === 'system' ? sysNames[a.code] : `${people[a.owner]}'s wallet`;
+
+let S, signer = null, busy = false, view = 'plain', step = 0;
+
+const fresh = () => ({accounts: {}, txs: [], head: {seq: 0, hash: GENESIS}, periods: [{id: 'p1', name: months[0], status: 'open', heads: null, sig: null}], last: null, sel: null});
+const current = () => S.periods[S.periods.length - 1];
+
+function account(code, owner, cur, neg) {
+  const id = `${code}/${owner}/${cur}`;
+  S.accounts[id] ??= {id, code, owner, cur, neg, balance: 0};
+  return S.accounts[id];
+}
+
+function canonical(t) {
+  const entries = t.lines.map(l => ({account: l.acc, amount: l.amount, overdraws: false}))
+    .sort((a, b) => a.account < b.account ? -1 : a.account > b.account ? 1 : a.amount - b.amount);
+  return {v: 1, ledger: 'general', seq: t.seq, type: t.type, idempotency_key: t.key, period_id: t.period, ref_type: null, ref_id: null, reverses_id: t.reverses, reason: t.reason, actor_type: null, actor_id: null, created_at: t.at, entries};
+}
+
+const refuse = (title, text) => ({bad: true, title, text});
+
+async function post(p) {
+  const old = S.txs.find(t => t.key === p.key);
+  if (old) {
+    if (old.type !== p.type) return refuse('Refused: key already used', `The key ${p.key} belongs to another kind of entry.`);
+    S.sel = old.seq;
+    return {title: `Nothing new written`, text: `This exact request (key ${p.key}) was already recorded as entry #${old.seq}. The ledger returned that entry, so it counted once.`};
+  }
+  const sums = {};
+  p.lines.forEach(l => sums[l.cur] = (sums[l.cur] ?? 0) + l.amount);
+  if (p.lines.length < 2 || p.lines.some(l => l.amount === 0) || Object.values(sums).some(s => s !== 0))
+    return refuse('Refused: unbalanced', 'The lines must add up to zero in each currency.');
+  const lines = p.lines.map(l => ({...l, account: account(l.code, l.owner, l.cur, l.neg)}));
+  const low = lines.find(l => !l.account.neg && l.account.balance + l.amount < 0);
+  if (low) return refuse('Refused: not enough money', `${accName(low.account)} holds ${money(low.account.balance, low.cur)}, so ${money(-low.amount, low.cur)} can't come out of it. Nothing was written.`);
+
+  const pi = S.periods.length - 1, inPeriod = S.txs.filter(t => t.period === current().id).length;
+  const d = new Date(Date.UTC(2026, 10 + pi, 3 + inPeriod * 3, 9 + inPeriod, 12));
+  const t = {seq: S.head.seq + 1, type: p.type, key: p.key, memo: p.memo, period: current().id, reverses: p.reverses ?? null, reason: p.reason ?? null,
+    at: d.toISOString().replace('Z', '000'), day: d.getUTCDate() + ' ' + months[pi].slice(0, 3),
+    lines: lines.map(l => ({acc: l.account.id, amount: l.amount})), prev: S.head.hash};
+  t.hash = await sha(t.prev + encode(canonical(t)));
+  S.txs.push(t);
+  lines.forEach(l => l.account.balance += l.amount);
+  S.head = {seq: t.seq, hash: t.hash};
+  S.last = p;
+  S.sel = t.seq;
+  S.flash = t.seq;
+  return {title: `Written as entry #${t.seq}`, text: `Sealed with ${seal(t.hash)}, which also covers the seal before it, ${seal(t.prev)}.`};
+}
+
+let keyN = 0;
+const topUp = (who, c, amt, memo, key) => post({type: 'top-up', key: key ?? `top-up:${++keyN}`, memo: memo ?? `${people[who]} tops up`, lines: [
+  {code: 'topups', owner: 'system', cur: c, neg: true, amount: -amt},
+  {code: 'wallet', owner: who, cur: c, neg: false, amount: amt}]});
+const pay = (who, c, amt, memo, key) => post({type: 'payment', key: key ?? `payment:${++keyN}`, memo: memo ?? `${people[who]} pays`, lines: [
+  {code: 'wallet', owner: who, cur: c, neg: false, amount: -amt},
+  {code: 'sales', owner: 'system', cur: c, neg: false, amount: amt}]});
+const bySeq = n => S.txs.find(t => t.seq === n);
+const selected = () => bySeq(S.sel) ?? S.txs[S.txs.length - 1];
+
+async function reverse(t, reason) {
+  if (!t) return refuse('Pick an entry first', 'Click a row in the ledger.');
+  if (t.type !== 'top-up') return refuse('Refused: not reversible', `A ${t.type} changed something outside the ledger, such as an order, so the package won't reverse it on its own. Only types you list in config can be reversed.`);
+  if (S.txs.some(x => x.reverses === t.seq)) return refuse('Refused: already reversed', `Entry #${t.seq} was reversed before.`);
+  return post({type: 'reversal', key: `reversal:${t.seq}`, reverses: t.seq, reason, memo: `Reverses #${t.seq}: ${reason}`, lines: t.lines.map(l => {
+    const a = S.accounts[l.acc];
+    return {code: a.code, owner: a.owner, cur: a.cur, neg: a.neg, amount: -l.amount};
+  })});
+}
+
+function edit(t) {
+  if (!t) return refuse('Pick an entry first', 'Click a row in the ledger.');
+  t.orig ??= t.lines.map(x => x.amount);
+  const l = t.lines.find(x => x.amount > 0);
+  l.amount *= 2;
+  t.tampered = true;
+  return {bad: true, title: `Entry #${t.seq} changed in the database`, text: `One line now says ${money(l.amount, l.acc.split('/')[2])}. The app's own code refuses edits, but someone with database access went around it.`};
+}
+
+async function forge(t) {
+  if (!t) return refuse('Pick an entry first', 'Click a row in the ledger.');
+  t.orig ??= t.lines.map(x => x.amount);
+  t.lines.forEach((x, i) => x.amount = t.orig[i] * 2);
+  t.tampered = true;
+  let prev = t.prev;
+  for (const x of S.txs.filter(x => x.seq >= t.seq)) {
+    x.prev = prev;
+    x.hash = await sha(prev + encode(canonical(x)));
+    prev = x.hash;
+  }
+  S.head = {seq: S.txs.length, hash: prev};
+  Object.values(S.accounts).forEach(a => a.balance = 0);
+  S.txs.forEach(x => x.lines.forEach(l => S.accounts[l.acc].balance += l.amount));
+  const covered = S.periods.find(p => p.heads && p.heads.seq >= t.seq);
+  return {bad: true, title: `Entry #${t.seq} forged carefully`, text: covered
+    ? `Both sides doubled, every later seal recomputed and the balances fixed. But ${covered.name}'s last seal was signed and copied outside, and it no longer matches.`
+    : 'Both sides doubled, every later seal recomputed and the balances fixed. No closed month covers this entry, so nothing inside the database can tell.'};
+}
+
+async function closeMonth() {
+  const p = current();
+  if (!S.txs.some(t => t.period === p.id)) return refuse('Nothing to close', `There are no entries in ${p.name} yet.`);
+  if ((await verify()).length) return refuse('Refused: the checker found problems', `A month only closes when every check passes. ${p.name} stays open.`);
+  p.status = 'closed';
+  p.heads = {...S.head};
+  if (signer) {
+    try {
+      const msg = encode({v: 1, period_id: p.id, heads: {general: p.heads}});
+      p.sig = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('Ed25519', signer.privateKey, enc.encode(msg)))));
+    } catch { p.sig = null; }
+  }
+  const next = months[S.periods.length] ?? 'Next month';
+  S.periods.push({id: `p${S.periods.length + 1}`, name: next, status: 'open', heads: null, sig: null});
+  return {title: `${p.name} is closed`, text: `Its last seal, ${seal(p.heads.hash)} on entry #${p.heads.seq}, was ${p.sig ? 'signed and ' : ''}copied outside the database. New entries go into ${next}.`};
+}
+
+async function verify() {
+  const f = [];
+  let prev = GENESIS, expected = 1;
+  const published = {};
+  S.periods.filter(p => p.heads).forEach(p => published[p.heads.seq] = p);
+  for (const t of S.txs) {
+    if (t.seq !== expected) f.push(`Numbering jumps from #${expected - 1} to #${t.seq}.`);
+    if (t.prev !== prev) f.push(`Entry #${t.seq} points to the wrong seal before it.`);
+    if (await sha(t.prev + encode(canonical(t))) !== t.hash) f.push(`Entry #${t.seq}: its seal doesn't match what's written.`);
+    const sums = {};
+    t.lines.forEach(l => { const c = l.acc.split('/')[2]; sums[c] = (sums[c] ?? 0) + l.amount; });
+    Object.entries(sums).forEach(([c, s]) => s !== 0 && f.push(`Entry #${t.seq}: its ${c} lines add up to ${money(s, c)}, not zero.`));
+    const p = published[t.seq];
+    if (p && p.heads.hash !== t.hash) f.push(`Entry #${t.seq} doesn't match the seal signed when ${p.name} closed.`);
+    prev = t.hash;
+    expected++;
+  }
+  if (S.head.hash !== prev) f.push(`The latest seal on record doesn't match the last entry.`);
+  const totals = {}, cur = {};
+  S.txs.forEach(t => t.lines.forEach(l => totals[l.acc] = (totals[l.acc] ?? 0) + l.amount));
+  Object.values(S.accounts).forEach(a => {
+    const total = totals[a.id] ?? 0;
+    if (total !== a.balance) f.push(`${accName(a)} shows ${money(a.balance, a.cur)}, but its entries add up to ${money(total, a.cur)}.`);
+    if (total < 0 && !a.neg) f.push(`${accName(a)} is below zero and isn't allowed to be.`);
+    cur[a.cur] = (cur[a.cur] ?? 0) + total;
+  });
+  Object.entries(cur).forEach(([c, s]) => s !== 0 && f.push(`All ${c} accounts together come to ${money(s, c)}, not zero.`));
+  return f;
+}
+
+const STEPS = [
+  {t: 'Ann tops up €50', run: () => topUp('ann', 'EUR', 5000, 'Ann tops up', 'top-up:ann:1'),
+    plain: "Ann pays €50 into her wallet in the app. The ledger writes it twice: her wallet goes up €50, and the Top-ups account goes down €50. Together that's zero. Every euro in a wallet can be traced to where it came from.",
+    book: 'A journal entry: debit Ann’s wallet €50.00, credit Top-ups €50.00. Top-ups is a system account that may run negative; its balance is the total ever paid in. Each currency balances on its own.',
+    dev: "$ledger->post(new TopUp($ann, 5000)); // cents\n\n// TopUp::lines()\nnew Line($accounts->system('topups', 'EUR', allowsNegative: true), -5000),\nnew Line($accounts->of($ann, 'wallet', 'EUR'), 5000),"},
+  {t: 'Ann pays €20 for an order', run: () => pay('ann', 'EUR', 2000, 'Order 1001', 'order:1001'),
+    plain: "Ann spends €20. Her wallet goes down €20 and Sales goes up €20. Look at Balances: the wallet now shows €30, and all accounts still add up to zero.",
+    book: 'Credit Ann’s wallet €20.00, debit Sales €20.00 under the plus-is-debit reading. The cached balance on each account is updated in the same database transaction as the entry.',
+    dev: "$ledger->post(new Payment($ann, 2000, order: 1001));\n// idempotencyKey(): 'order:1001'"},
+  {t: 'Ann tries to pay €40 with €30 left', run: () => pay('ann', 'EUR', 4000, 'Order 1002', 'order:1002'),
+    plain: "Her wallet holds €30, so a €40 payment is refused. Nothing is written, not even half of it. Wallets can't go below zero unless you allow it.",
+    book: 'The posting is rejected before anything is recorded. Accounts that may go negative, like Top-ups, are flagged when they are created.',
+    dev: "try {\n    $ledger->post(new Payment($ann, 4000, order: 1002));\n} catch (InsufficientBalance $e) {\n    // nothing was written\n}"},
+  {t: 'Ann’s phone sends the same payment twice', run: async () => { await pay('ann', 'EUR', 1000, 'Order 1003', 'order:1003'); return pay('ann', 'EUR', 1000, 'Order 1003', 'order:1003'); },
+    plain: "Ann pays €10 and her phone, on a bad connection, sends it again. Both requests carry the same order number, so the second one is recognised and Ann pays once. Only one entry appears.",
+    book: 'Duplicate postings are prevented at the source: every posting carries a unique reference, and a repeat returns the original entry.',
+    dev: "$ledger->post(new Payment($ann, 1000, order: 1003)); // entry #3\n$ledger->post(new Payment($ann, 1000, order: 1003)); // returns #3 again\n// same key, different type: IdempotencyConflict"},
+  {t: 'A top-up went to the wrong person', run: async () => { await topUp('bob', 'EUR', 3000, 'Bob tops up (meant for Ann)', 'top-up:bob:1'); await reverse(bySeq(4), 'meant for Ann'); return topUp('ann', 'EUR', 3000, 'Ann tops up', 'top-up:ann:2'); },
+    plain: "€30 was put in Bob's wallet but was meant for Ann. Nothing is erased. A reversal adds the opposite entry, then the right top-up follows. Anyone reading later sees the mistake, the fix and the reason.",
+    book: 'A reversing entry with the reason on record, never an edit or a deletion. Entries are append-only; the reversal points to the entry it reverses and can only be made once.',
+    dev: "$wrong = $ledger->post(new TopUp($bob, 3000));\napp(Reversals::class)->reverse($wrong, 'meant for Ann', $admin);\n$ledger->post(new TopUp($ann, 3000));"},
+  {t: 'Month end: November closes', run: () => closeMonth(),
+    plain: "At month end the checker runs first. Then the balances are saved, the last seal is signed with a secret key and a copy is stored outside the database. November can't take new entries any more.",
+    book: 'The period close: verification, closing balances per account, and a signed head stored off-system. Later postings go to December. Periods can be weekly, monthly, quarterly, yearly or not used at all.',
+    dev: "php artisan ledger:close-period\n# verify → checkpoints → heads → Ed25519 signature\n# → anchor written to your disk, never overwritten"},
+  {t: 'Someone edits an old entry', run: () => edit(bySeq(2)),
+    plain: "Someone with database access changes the €20 sale to €40. The checker notices straight away: the entry's seal no longer matches, its two sides don't add up, and Sales doesn't match its entries.",
+    book: 'A change to a posted entry outside the application. The ledger is tamper-evident: every check is recomputed from the first entry, so the change shows up.',
+    dev: "DB::table('ledger_entries')->where(...)->update(['amount' => 4000]);\n\nphp artisan ledger:verify   # exits non-zero and lists the failures"},
+  {t: 'A careful forger rewrites history', run: () => forge(bySeq(2)),
+    plain: "This time the forger changes both sides to €40, recomputes every seal after it and fixes the balances. Inside the database everything agrees. But November's last seal was signed and copied outside at month end, and the forged history doesn't match it.",
+    book: 'Only a closed period protects against someone who controls the whole database. A signed, anchored head makes everything up to it provable to anyone holding the copy.',
+    dev: "php artisan ledger:verify\n# Entry #6 doesn't match the seal signed when November closed.\n# Keep the anchor somewhere the database admin can't write."},
+];
+
+const GLOSS = [
+  ['Wallet, pot', 'Account', 'LedgerAccount'],
+  ['Money moving', 'Journal entry', 'Posting, LedgerTransaction'],
+  ['One side of it', 'Debit or credit line', 'Line, LedgerEntry'],
+  ['Undo, with a reason', 'Reversing entry', 'Reversal'],
+  ['Same request twice', 'Duplicate reference', 'Idempotency key'],
+  ['Seal', 'Running control number', 'Hash chain'],
+  ['Month end', 'Period close', 'ledger:close-period'],
+  ['Saved month-end balance', 'Closing balance', 'BalanceCheckpoint'],
+  ['Signed copy kept outside', 'Off-site record', 'Signed head and anchor'],
+  ['The checker', 'Audit check', 'ledger:verify'],
+];
+$('#matrix').innerHTML = ['8.4', '8.5'].map(v => `<tr><td>PHP ${v} tests</td><td>✓</td><td>✓ with concurrency</td><td>✓ with concurrency</td></tr>`).join('')
+  + '<tr><td>Pint and PHPStan</td><td colspan="3">PHP 8.4, once per push</td></tr>';
+$('#badge').addEventListener('error', e => e.target.closest('p').hidden = true);
+$('#gloss').innerHTML =GLOSS.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('');
+
+let result = null;
+
+async function render() {
+  const fails = await verify();
+  const broken = new Set(fails.map(x => (x.match(/#(\d+)/) || [])[1]).filter(Boolean).map(Number));
+  const book = view === 'book', dev = view === 'dev';
+  $('#bookhead').innerHTML = `<tr><th>#</th><th>Date</th><th>What happened</th><th>Account</th>${book ? '<th class="n">Debit</th><th class="n">Credit</th>' : '<th class="n">Change</th>'}<th>Seal</th></tr>`;
+  const rows = [];
+  S.periods.forEach(p => {
+    S.txs.filter(t => t.period === p.id).forEach(t => t.lines.forEach((l, i) => {
+      const a = S.accounts[l.acc], c = a.cur;
+      const cls = ['tx', i === 0 && 'first', t.seq === S.sel && 'sel', t.seq === S.flash && 'new', broken.has(t.seq) && 'broken'].filter(Boolean).join(' ');
+      const amt = book
+        ? `<td class="n">${l.amount > 0 ? money(l.amount, c) : ''}</td><td class="n">${l.amount < 0 ? money(-l.amount, c) : ''}</td>`
+        : `<td class="n${l.amount < 0 ? ' neg' : ''}">${money(l.amount, c, true)}</td>`;
+      rows.push(`<tr class="${cls}" data-seq="${t.seq}">
+        <td>${i === 0 ? t.seq : ''}</td><td>${i === 0 ? esc(t.day) : ''}</td>
+        <td>${i === 0 ? esc(t.memo) + (dev ? `<span class="sub mono">${esc(t.type)} · ${esc(t.key)}</span>` : '') : ''}</td>
+        <td>${esc(accName(a))}</td>${amt}
+        <td class="seal">${i === 0 ? seal(t.hash) + (dev ? `<span class="sub">after ${seal(t.prev)}</span>` : '') : ''}</td></tr>`);
+    }));
+    if (p.status === 'closed') rows.push(`<tr class="close"><td colspan="${book ? 7 : 6}">${esc(p.name)} closed. Last seal ${seal(p.heads.hash)} ${p.sig ? 'signed and ' : ''}copied outside.</td></tr>`);
+  });
+  $('#bookrows').innerHTML = rows.join('') || `<tr><td colspan="6" style="color:var(--soft)">No entries yet.</td></tr>`;
+  $('#booksub').textContent = `${S.txs.length} ${S.txs.length === 1 ? 'entry' : 'entries'}, now writing into ${current().name}`;
+
+  const accts = Object.values(S.accounts).sort((a, b) => (a.owner === 'system') - (b.owner === 'system') || accName(a).localeCompare(accName(b)) || a.cur.localeCompare(b.cur));
+  const totals = {};
+  accts.forEach(a => totals[a.cur] = (totals[a.cur] ?? 0) + a.balance);
+  const multi = Object.keys(totals).length > 1;
+  $("#bal").innerHTML = accts.map(a => `<div><span>${esc(accName(a))}${multi ? ` <small class="mono" style="color:var(--soft)">${esc(a.cur)}</small>` : ""}</span><span class="mono${a.balance < 0 ? ' neg' : ''}">${money(a.balance, a.cur)}</span></div>`).join('')
+    + Object.entries(totals).map(([c, s]) => `<div class="tot"><span>All ${esc(c)} together</span><span class="mono">${money(s, c)}</span></div>`).join('');
+
+  $('#check').innerHTML = fails.length
+    ? `<div class="fail">${fails.length} ${fails.length === 1 ? 'problem' : 'problems'} found</div><ul class="fails">${fails.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`
+    : `<div class="ok">Everything checks out.</div><p style="font-size:14px;color:var(--soft);margin:6px 0 0">Every seal, every entry adding up to zero, every balance${S.periods.some(p => p.heads) ? ' and the signed month-end seal' : ''}.</p>`;
+
+  S.flash = null;
+  if (mode === 'try') return renderTry();
+  const s = STEPS[step];
+  $('#count').textContent = `Step ${step + 1} of ${STEPS.length}`;
+  $('#stepn').textContent = `Step ${step + 1}`;
+  $('#stept').textContent = s.t;
+  $('#stepx').innerHTML = dev ? `<pre>${esc(s.dev)}</pre>` : `<p>${esc(book ? s.book : s.plain)}</p>`;
+  $('#res').innerHTML = result ? `<div class="res${result.bad ? ' bad' : ''}"><b>${esc(result.title)}</b>${esc(result.text)}</div>` : '';
+  $('#steps').innerHTML = STEPS.map((x, i) => `<li><button type="button" data-step="${i}"${i === step ? ' aria-current="step"' : ''} class="${i < step ? 'done' : ''}"><i>${i < step ? '✓' : i + 1}</i><span>${esc(x.t)}</span></button></li>`).join('');
+  $('#prev').disabled = step === 0;
+  $('#next').disabled = step === STEPS.length - 1;
+}
+
+async function goto(i) {
+  if (busy) return;
+  busy = true;
+  try {
+    step = i;
+    S = fresh();
+    keyN = 0;
+    for (let k = 0; k < i; k++) await STEPS[k].run();
+    result = await STEPS[i].run();
+    await render();
+  } finally { busy = false; }
+}
+
+async function act(fn) {
+  if (busy) return;
+  busy = true;
+  try { result = await fn(); await render(); } finally { busy = false; }
+}
+
+const AMOUNTS = {EUR: [5, 10, 20, 50], USD: [5, 10, 20, 50], JPY: [500, 1000, 2000, 5000]};
+const T = {who: 'ann', cur: 'EUR', amt: 20};
+let mode = 'story', tryS = null, toastTimer = null;
+const sym = c => money(0, c).replace(/[\d.,\s]/g, '');
+
+function toast(r) {
+  const el = $('#toast');
+  el.className = 'toast' + (r.bad ? ' bad' : '');
+  el.innerHTML = `<b>${esc(r.title)}</b>${esc(r.text)}`;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.hidden = true, 6000);
+}
+
+function renderTry() {
+  const name = people[T.who], m = short$(T.amt * 10 ** digits(T.cur), T.cur);
+  $('#whop').innerHTML = Object.entries(people).map(([k, v]) => `<button type="button" data-who="${k}" aria-pressed="${k === T.who}">${v}</button>`).join('');
+  $('#curp').innerHTML = Object.keys(AMOUNTS).map(c => `<button type="button" data-cur="${c}" aria-pressed="${c === T.cur}">${sym(c)} ${c}</button>`).join('');
+  $('#amtp').innerHTML = AMOUNTS[T.cur].map(a => `<button type="button" data-amt="${a}" aria-pressed="${a === T.amt}">${short$(a * 10 ** digits(T.cur), T.cur)}</button>`).join('');
+  $('#add').textContent = `Add ${m} to ${name}'s wallet`;
+  $('#pay').textContent = `${name} pays ${m}`;
+  const last = S.last && bySeq(S.txs.find(t => t.key === S.last.key)?.seq);
+  $('#again').hidden = !last;
+  if (last) $('#again').textContent = `Send “${last.memo}” again, like a double tap`;
+  const reversible = S.txs.filter(t => t.type === 'top-up' && !S.txs.some(x => x.reverses === t.seq));
+  const line = t => { const l = t.lines.find(x => x.amount > 0); return `#${t.seq} ${t.memo}, ${money(l.amount, l.acc.split('/')[2])}`; };
+  $('#revsel').innerHTML = reversible.length ? reversible.map(t => `<option value="${t.seq}"${t.seq === S.sel ? ' selected' : ''}>${esc(line(t))}</option>`).join('') : '<option value="">No top-ups to reverse</option>';
+  $('#undo').disabled = !reversible.length;
+  $('#cheatsel').innerHTML = S.txs.length ? S.txs.map(t => `<option value="${t.seq}"${t.seq === S.sel ? ' selected' : ''}>${esc(line(t))}</option>`).join('') : '<option value="">No entries yet</option>';
+  $('#edit').disabled = $('#forge').disabled = !S.txs.length;
+  $('#close').textContent = `Close ${current().name}`;
+  const closed = S.periods.some(p => p.heads);
+  $('#tip').textContent = closed
+    ? 'Watch the checker. A plain change is caught at once. A covered-up change is caught only inside a closed month, because its last seal was signed.'
+    : 'Tip: close the month first, then cover the tracks. Inside a closed month even a careful forger gets caught.';
+}
+
+async function startTry() {
+  S = fresh();
+  keyN = 0;
+  for (const k of [0, 1, 3, 4]) await STEPS[k].run();
+  S.last = null;
+  S.sel = null;
+}
+
+async function setMode(m, scroll) {
+  if (busy) return;
+  if (mode === 'try') tryS = S;
+  mode = m;
+  document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.mode === m)));
+  $('#storyCol').hidden = m !== 'story';
+  $('#tryCol').hidden = m !== 'try';
+  $('#nav2').hidden = m !== 'story';
+  $('#modeh').textContent = m === 'story' ? 'One month in a small app.' : 'Your turn.';
+  $('#modep').textContent = m === 'story'
+    ? 'Ann and Bob prepay credit in an app. Follow eight moments, from a first top-up to a forger who almost gets away with it.'
+    : 'Ann and Bob’s November is loaded. Move money, fix a mistake, close the month, then try to cheat. The ledger, balances and checker update as you go.';
+  if (m === 'try') {
+    if (tryS) S = tryS; else await startTry();
+    await render();
+  } else {
+    $('#toast').hidden = true;
+    await goto(step);
+  }
+  if (scroll) $('#story').scrollIntoView({behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
+}
+
+async function play(fn) {
+  if (busy) return;
+  busy = true;
+  try { const r = await fn(); await render(); toast(r); } finally { busy = false; }
+}
+
+$('#prev').onclick = () => goto(Math.max(0, step - 1));
+$('#next').onclick = () => goto(Math.min(STEPS.length - 1, step + 1));
+$('#steps').addEventListener('click', e => { const b = e.target.closest('[data-step]'); if (b) goto(Number(b.dataset.step)); });
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => {
+  view = b.dataset.view;
+  document.querySelectorAll('[data-view]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  try { localStorage.setItem('ledger-view', view); } catch {}
+  render();
+});
+document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => {
+  history.replaceState(null, '', b.dataset.mode === 'try' ? '#try' : '#story');
+  setMode(b.dataset.mode);
+});
+document.querySelectorAll('[data-mode-link]').forEach(a => a.addEventListener('click', e => {
+  e.preventDefault();
+  history.replaceState(null, '', '#' + a.dataset.modeLink);
+  setMode(a.dataset.modeLink, true);
+}));
+$('#bookrows').addEventListener('click', e => {
+  const r = e.target.closest('tr[data-seq]');
+  if (!r || busy) return;
+  S.sel = Number(r.dataset.seq);
+  render();
+});
+$('#tryCol').addEventListener('click', e => {
+  const b = e.target.closest('[data-who],[data-cur],[data-amt]');
+  if (!b) return;
+  if (b.dataset.who) T.who = b.dataset.who;
+  if (b.dataset.cur) { T.cur = b.dataset.cur; T.amt = AMOUNTS[T.cur][2]; }
+  if (b.dataset.amt) T.amt = Number(b.dataset.amt);
+  renderTry();
+});
+const tamount = () => T.amt * 10 ** digits(T.cur);
+$('#add').onclick = () => play(() => topUp(T.who, T.cur, tamount(), `${people[T.who]} tops up`));
+$('#pay').onclick = () => play(() => pay(T.who, T.cur, tamount(), `${people[T.who]} pays`));
+$('#again').onclick = () => play(() => post(S.last));
+$('#undo').onclick = () => play(() => reverse(bySeq(Number($('#revsel').value)), 'reversed by hand'));
+$('#edit').onclick = () => play(async () => edit(bySeq(Number($('#cheatsel').value))));
+$('#forge').onclick = () => play(() => forge(bySeq(Number($('#cheatsel').value))));
+$('#close').onclick = () => play(closeMonth);
+$('#reset').onclick = () => play(async () => { await startTry(); return {title: 'Back to the start', text: 'November’s sample entries are loaded again.'}; });
+$('#clean').onclick = () => play(async () => { S = fresh(); return {title: 'An empty ledger', text: 'Add money to a wallet to begin.'}; });
+
+const copy = async (text, btn) => {
+  try { await navigator.clipboard.writeText(text); btn.textContent = 'Copied'; } catch { btn.textContent = 'Select and copy'; }
+  setTimeout(() => btn.textContent = 'Copy', 1600);
+};
+$('#copycmd').onclick = e => copy($('#cmd').textContent, e.currentTarget);
+document.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => copy(document.getElementById(b.dataset.copy).textContent, b));
+
+(async () => {
+  try { const v = localStorage.getItem('ledger-view'); if (['plain', 'book', 'dev'].includes(v)) { view = v; document.querySelectorAll('[data-view]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.view === v))); } } catch {}
+  try { signer = await crypto.subtle.generateKey({name: 'Ed25519'}, false, ['sign', 'verify']); } catch { signer = null; }
+  await goto(1);
+  if (location.hash === "#try") await setMode("try");
+  addEventListener("hashchange", () => { const m = location.hash === "#try" ? "try" : location.hash === "#story" ? "story" : null; if (m && m !== mode) setMode(m); });
+})();
+}
+</script>
+</body>
+</html>

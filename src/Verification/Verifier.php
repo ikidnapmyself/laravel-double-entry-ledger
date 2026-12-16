@@ -1,0 +1,423 @@
+<?php
+
+namespace Ikidnapmyself\DoubleEntryLedger\Verification;
+
+use Ikidnapmyself\DoubleEntryLedger\Audit\Audit;
+use Ikidnapmyself\DoubleEntryLedger\Chain\Chain;
+use Ikidnapmyself\DoubleEntryLedger\Chain\Ledgers;
+use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
+use Ikidnapmyself\DoubleEntryLedger\Models\AuditEntry;
+use Ikidnapmyself\DoubleEntryLedger\Models\BalanceCheckpoint;
+use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
+use Ikidnapmyself\DoubleEntryLedger\Models\LedgerEntry;
+use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
+use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
+use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodStatus;
+use Ikidnapmyself\DoubleEntryLedger\Signing\SignedHead;
+use Ikidnapmyself\DoubleEntryLedger\Signing\Signer;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * Recomputes every chain from its genesis and checks the ledger's rules.
+ *
+ * It works from the database alone, so a consistent rewrite of a chain and its head is only caught by someone
+ * holding a published head: a signed period head, or one anchored outside the database.
+ */
+final class Verifier
+{
+    public function __construct(private Audit $audit, private Ledgers $ledgers, private Signer $signer) {}
+
+    /**
+     * @return list<string>
+     */
+    public function verify(): array
+    {
+        // One snapshot, so postings that land mid-run can't show up as failures. PostgreSQL reads committed by
+        // default and takes the level only as the first statement of an outermost transaction.
+        $outermost = DB::transactionLevel() === 0;
+
+        $failures = DB::transaction(function () use ($outermost): array {
+            if ($outermost && DB::connection()->getDriverName() === 'pgsql') {
+                DB::statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+            }
+
+            return [
+                ...$this->periods(),
+                ...$this->ledgerChains(),
+                ...$this->auditChain(),
+                ...$this->balances(),
+                ...$this->closedPeriods(),
+                ...$this->checkpoints(),
+            ];
+        });
+
+        if ($failures !== []) {
+            $reported = array_slice($failures, 0, 100);
+            Log::critical('Ledger verification failed.', ['failures' => $reported]);
+            // A broken audit chain can refuse this record, and the failures still have to reach the caller.
+            rescue(fn (): AuditEntry => $this->audit->record('ledger.verification_failed', payload: ['failures' => $reported]), report: false);
+        }
+
+        return $failures;
+    }
+
+    /**
+     * Periods follow one another without gaps or overlap, and only the last may be open-ended.
+     *
+     * @return list<string>
+     */
+    private function periods(): array
+    {
+        $failures = [];
+        $previous = null;
+
+        foreach (AccountingPeriod::query()->orderBy('starts_on')->get() as $period) {
+            if ($period->ends_on !== null && $period->ends_on->lt($period->starts_on)) {
+                $failures[] = "{$period->label()}: ends before it starts.";
+            }
+
+            if ($previous !== null) {
+                if ($previous->ends_on === null) {
+                    $failures[] = "{$previous->label()}: has no end but isn't the last period.";
+                } elseif (! $previous->ends_on->addDay()->equalTo($period->starts_on)) {
+                    $failures[] = "{$period->label()}: doesn't start the day after the period before it ends.";
+                }
+            }
+
+            $previous = $period;
+        }
+
+        return $failures;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function ledgerChains(): array
+    {
+        $failures = [];
+        $periodStarts = AccountingPeriod::query()->get()->mapWithKeys(fn (AccountingPeriod $period): array => [$period->id => $period->starts_on->toDateString()]);
+
+        foreach ($this->chains() as $name) {
+            $head = LedgerHead::query()->find($name);
+            $publishedHeads = $this->publishedHeads($name);
+            $expectedSeq = 1;
+            $previous = $this->ledgers->genesis($name);
+            $previousStartsOn = '';
+
+            $transactions = LedgerTransaction::query()
+                ->where('ledger', $name)
+                ->with('entries.account')
+                ->lazyById(500, 'seq');
+
+            foreach ($transactions as $transaction) {
+                if ($transaction->seq !== $expectedSeq) {
+                    $failures[] = "{$name}: expected seq {$expectedSeq}, found {$transaction->seq}.";
+                    $expectedSeq = $transaction->seq;
+                }
+
+                if ($transaction->prev_hash !== $previous) {
+                    $failures[] = "{$name} seq {$transaction->seq}: previous hash does not match.";
+                }
+
+                if (! hash_equals($transaction->hash, Chain::hash($transaction->prev_hash, $transaction->canonical($transaction->canonicalEntries())))) {
+                    $failures[] = "{$name} seq {$transaction->seq}: hash does not match its contents.";
+                }
+
+                array_push($failures, ...$this->transactionRules($transaction));
+
+                $startsOn = (string) ($periodStarts[$transaction->period_id] ?? '');
+
+                if ($startsOn < $previousStartsOn) {
+                    $failures[] = "{$name} seq {$transaction->seq}: dated in an earlier period than the transaction before it.";
+                }
+
+                if (isset($publishedHeads[$transaction->seq]) && ! in_array($transaction->hash, $publishedHeads[$transaction->seq], true)) {
+                    $failures[] = "{$name} seq {$transaction->seq}: differs from a published period head.";
+                }
+
+                $previous = $transaction->hash;
+                $previousStartsOn = $startsOn;
+                $expectedSeq++;
+            }
+
+            $lastSeq = $expectedSeq - 1;
+            array_push($failures, ...$this->publishedHeadFailures($name, $publishedHeads, $lastSeq));
+
+            if ($head === null) {
+                if ($lastSeq > 0) {
+                    $failures[] = "{$name}: head missing.";
+                }
+            } elseif ($head->seq !== $lastSeq || $head->hash !== $previous) {
+                $failures[] = "{$name}: head does not match the chain.";
+            }
+        }
+
+        return $failures;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function transactionRules(LedgerTransaction $transaction): array
+    {
+        $failures = [];
+        $label = "{$transaction->ledger} seq {$transaction->seq}";
+        $sums = [];
+
+        if ($transaction->entries->count() < 2) {
+            $failures[] = "{$label}: fewer than two entries.";
+        }
+
+        foreach ($transaction->entries as $entry) {
+            if ($entry->account->ledger !== $transaction->ledger) {
+                $failures[] = "{$label}: entry on another ledger.";
+            }
+
+            if ($entry->period_id !== $transaction->period_id) {
+                $failures[] = "{$label}: entry dated in another period.";
+            }
+
+            $sums[$entry->account->currency] = ($sums[$entry->account->currency] ?? 0) + $entry->amount;
+        }
+
+        foreach ($sums as $currency => $sum) {
+            if ($sum !== 0) {
+                $failures[] = "{$label}: {$currency} entries do not sum to zero.";
+            }
+        }
+
+        return $failures;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function auditChain(): array
+    {
+        $failures = [];
+        $head = LedgerHead::query()->find(Chain::AUDIT);
+        $publishedHeads = $this->publishedHeads(Chain::AUDIT);
+        $expectedSeq = 1;
+        $previous = Chain::GENESIS;
+
+        foreach (AuditEntry::query()->lazyById(500, 'seq') as $entry) {
+            if ($entry->seq !== $expectedSeq) {
+                $failures[] = "audit: expected seq {$expectedSeq}, found {$entry->seq}.";
+                $expectedSeq = $entry->seq;
+            }
+
+            if ($entry->prev_hash !== $previous || ! hash_equals($entry->hash, Chain::hash($entry->prev_hash, $entry->canonical()))) {
+                $failures[] = "audit seq {$entry->seq}: hash does not match its contents.";
+            }
+
+            if (isset($publishedHeads[$entry->seq]) && ! in_array($entry->hash, $publishedHeads[$entry->seq], true)) {
+                $failures[] = "audit seq {$entry->seq}: differs from a published period head.";
+            }
+
+            $previous = $entry->hash;
+            $expectedSeq++;
+        }
+
+        $lastSeq = $expectedSeq - 1;
+        array_push($failures, ...$this->publishedHeadFailures(Chain::AUDIT, $publishedHeads, $lastSeq));
+
+        if ($head === null) {
+            if ($lastSeq > 0) {
+                $failures[] = 'audit: head missing.';
+            }
+        } elseif ($head->seq !== $lastSeq || $head->hash !== $previous) {
+            $failures[] = 'audit: head does not match the chain.';
+        }
+
+        return $failures;
+    }
+
+    /**
+     * Cached balances match the entries, an account goes below 0 only if it may or a line overdrew it, and each
+     * ledger sums to zero in every currency.
+     *
+     * @return list<string>
+     */
+    private function balances(): array
+    {
+        $failures = [];
+        $totals = LedgerEntry::query()
+            ->toBase()
+            ->selectRaw('account_id, sum(amount) as total')
+            ->groupBy('account_id')
+            ->pluck('total', 'account_id');
+        $overdrawn = LedgerEntry::query()->where('overdraws', true)->distinct()->pluck('account_id')->flip();
+        $sums = [];
+
+        foreach (LedgerAccount::query()->lazyById() as $account) {
+            $name = "{$account->code}/{$account->owner_key}/{$account->currency}";
+            $total = (int) ($totals[$account->id] ?? 0);
+
+            if ($total !== $account->cached_balance) {
+                $failures[] = "Account {$name}: cached {$account->cached_balance}, entries {$total}.";
+            }
+
+            if ($total < 0 && ! $account->allows_negative && ! $overdrawn->has($account->id)) {
+                $failures[] = "Account {$name}: negative balance {$total}.";
+            }
+
+            $sums[$account->ledger][$account->currency] = ($sums[$account->ledger][$account->currency] ?? 0) + $total;
+        }
+
+        foreach ($sums as $ledger => $currencies) {
+            foreach ($currencies as $currency => $sum) {
+                if ($sum !== 0) {
+                    $failures[] = "Ledger {$ledger} sums to {$sum} {$currency}, not zero.";
+                }
+            }
+        }
+
+        return $failures;
+    }
+
+    /**
+     * Every closed period has a close time, a close record with the same heads and signature, and a signature
+     * that holds. Nothing was written into it after it closed.
+     *
+     * @return list<string>
+     */
+    private function closedPeriods(): array
+    {
+        $failures = [];
+        $closeRecords = AuditEntry::query()
+            ->where('action', 'period.closed')
+            ->where('subject_type', (new AccountingPeriod)->getMorphClass())
+            ->get()
+            ->keyBy('subject_id');
+
+        foreach (AccountingPeriod::query()->where('status', PeriodStatus::Closed)->orderBy('starts_on')->get() as $period) {
+            $label = $period->label();
+            $record = $closeRecords->get($period->id);
+
+            if ($period->closed_at === null) {
+                $failures[] = "{$label}: closed without a close time.";
+            }
+
+            if ($record === null) {
+                $failures[] = "{$label}: no close record.";
+            } else {
+                if (Chain::sortKeys($period->heads ?? []) !== Chain::sortKeys((array) ($record->payload['heads'] ?? []))) {
+                    $failures[] = "{$label}: heads differ from its close record.";
+                }
+
+                if ($period->signature !== ($record->payload['signature'] ?? null)) {
+                    $failures[] = "{$label}: signature differs from its close record.";
+                }
+            }
+
+            if ($period->signature !== null) {
+                if ($this->signer->publicKey() === null) {
+                    $failures[] = "{$label}: signed, but no public key is configured to check it.";
+                } elseif (! $this->signer->verify(SignedHead::of($period, null)->message(), $period->signature)) {
+                    $failures[] = "{$label}: signature does not match its heads.";
+                }
+            }
+        }
+
+        $late = LedgerTransaction::query()
+            ->join('ledger_periods', 'ledger_periods.id', '=', 'ledger_transactions.period_id')
+            ->where('ledger_periods.status', PeriodStatus::Closed)
+            ->whereColumn('ledger_transactions.created_at', '>', 'ledger_periods.closed_at')
+            ->count();
+
+        if ($late > 0) {
+            $failures[] = "{$late} transactions were written into a period after it closed.";
+        }
+
+        return $failures;
+    }
+
+    /**
+     * Each closed period's checkpoints equal the entries up to and including it.
+     *
+     * @return list<string>
+     */
+    private function checkpoints(): array
+    {
+        $failures = [];
+
+        foreach (AccountingPeriod::query()->where('status', PeriodStatus::Closed)->orderBy('starts_on')->get() as $period) {
+            $label = $period->label();
+            $totals = LedgerEntry::query()
+                ->whereIn('period_id', AccountingPeriod::query()->where('starts_on', '<=', $period->starts_on->toDateString())->select('id'))
+                ->toBase()
+                ->selectRaw('account_id, sum(amount) as total')
+                ->groupBy('account_id')
+                ->pluck('total', 'account_id');
+            $checkpoints = BalanceCheckpoint::query()->where('period_id', $period->id)->pluck('balance', 'account_id');
+            $accounts = LedgerAccount::query()
+                ->whereIn('id', $totals->keys()->merge($checkpoints->keys())->unique()->all())
+                ->get();
+
+            foreach ($accounts as $account) {
+                $name = "{$account->code}/{$account->owner_key}/{$account->currency}";
+                $total = (int) ($totals[$account->id] ?? 0);
+
+                if (! $checkpoints->has($account->id)) {
+                    $failures[] = "{$label}: missing checkpoint for account {$name}.";
+                } elseif ((int) $checkpoints[$account->id] !== $total) {
+                    $failures[] = "{$label}: checkpoint for account {$name} is {$checkpoints[$account->id]}, entries {$total}.";
+                }
+            }
+        }
+
+        return $failures;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function chains(): array
+    {
+        $chains = array_unique([...$this->ledgers->names(), ...LedgerTransaction::query()->distinct()->pluck('ledger')->all()]);
+        sort($chains, SORT_STRING);
+
+        return $chains;
+    }
+
+    /**
+     * @return array<int, list<string>> seq => every distinct hash published for it
+     */
+    private function publishedHeads(string $chain): array
+    {
+        $published = [];
+
+        foreach (AccountingPeriod::query()->where('status', PeriodStatus::Closed)->get() as $period) {
+            $seq = (int) ($period->heads[$chain]['seq'] ?? 0);
+
+            if ($seq > 0) {
+                $published[$seq][] = (string) ($period->heads[$chain]['hash'] ?? '');
+            }
+        }
+
+        return array_map(fn (array $hashes): array => array_values(array_unique($hashes)), $published);
+    }
+
+    /**
+     * @param  array<int, list<string>>  $publishedHeads
+     * @return list<string>
+     */
+    private function publishedHeadFailures(string $chain, array $publishedHeads, int $lastSeq): array
+    {
+        $failures = [];
+
+        foreach ($publishedHeads as $seq => $hashes) {
+            if (count($hashes) > 1) {
+                $failures[] = "{$chain}: published heads disagree at seq {$seq}.";
+            }
+
+            if ($seq > $lastSeq) {
+                $failures[] = "{$chain}: chain ends before published head seq {$seq}.";
+            }
+        }
+
+        return $failures;
+    }
+}

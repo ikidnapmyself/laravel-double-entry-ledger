@@ -1,0 +1,26 @@
+<?php
+
+use Carbon\CarbonImmutable;
+use Ikidnapmyself\DoubleEntryLedger\Reports\LedgerOverview;
+
+it('reads accounts, totals, postings, activity and periods', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-10-03 12:00', 'UTC'));
+    postGrant('ann', 500, 'a');
+    postGrant('bob', 300, 'b');
+    postGrant('bob', 7000, 'c', 'JPY');
+    postSpend('ann', 200);
+
+    $overview = new LedgerOverview;
+    $activity = $overview->activity(CarbonImmutable::parse('2026-10-01'), CarbonImmutable::parse('2026-10-31'));
+
+    expect(array_column($overview->systemAccounts(), 'code'))->toBe(['revenue', 'system.issuance', 'system.issuance'])
+        ->and(array_column($overview->lowest('wallet'), 'balance'))->toBe([300, 300, 7000])
+        ->and($overview->totals('wallet'))->toBe(['count' => 3, 'totals' => ['EUR' => 600, 'JPY' => 7000], 'negative' => 0])
+        ->and($overview->transactions()->total())->toBe(4)
+        ->and($overview->transactions(type: 'grant')->total())->toBe(3)
+        ->and($activity['postings'])->toBe(4)
+        ->and($activity['volume'])->toBe(['EUR' => 1000, 'JPY' => 7000])
+        ->and($activity['daily'][0]['date'])->toBe('2026-10-03')
+        ->and($overview->periods()[0]['starts_on'])->toBe('2026-10-01')
+        ->and($overview->transactionTypes())->toBe(['fake', 'grant']);
+});
