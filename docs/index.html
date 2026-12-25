@@ -317,14 +317,17 @@ php artisan migrate</pre>
       <div class="codehead"><span>Post and check</span><button type="button" data-copy="c3">Copy</button></div>
       <pre id="c3">$transaction = app(LedgerWriter::class)->post(new Grant($user, 1000));
 
+app(Balances::class)->balance('general', 'wallet', 'EUR', $user); // 1000
+
 app(Verifier::class)->verify(); // [] when everything checks out</pre>
       <h3 style="margin-top:24px">Commands</h3>
       <div class="scroll"><table class="cmds"><tbody>
-        <tr><td>ledger:verify</td><td>Recompute every seal and check the rules.</td></tr>
+        <tr><td>ledger:verify</td><td>Recompute every seal and check the rules. Add <code>--since-last-close</code> to start from the last signed month.</td></tr>
         <tr><td>ledger:close-period</td><td>Close finished periods, sign their heads and copy them out.</td></tr>
         <tr><td>ledger:reverse</td><td>Reverse one transaction, with a reason.</td></tr>
         <tr><td>ledger:keygen</td><td>Make an Ed25519 key pair for signing.</td></tr>
       </tbody></table></div>
+      <p class="note">Postings can carry hashed metadata and a fingerprint for their idempotency key. A <code>TransactionPosted</code> event fires after the commit. Moving from another system? Import opening balances with the keys it already used, so nothing is paid twice. Signing keys can rotate, and the tables can take a prefix or their own connection.</p>
       <p class="note">Periods can be ISO weeks, months, quarters, years or none. Tested on SQLite, MySQL and PostgreSQL, with concurrency tests on the last two.</p>
     </div>
     <div>
@@ -423,7 +426,7 @@ function account(code, owner, cur, neg) {
 function canonical(t) {
   const entries = t.lines.map(l => ({account: l.acc, amount: l.amount, overdraws: false}))
     .sort((a, b) => a.account < b.account ? -1 : a.account > b.account ? 1 : a.amount - b.amount);
-  return {v: 1, ledger: 'general', seq: t.seq, type: t.type, idempotency_key: t.key, period_id: t.period, ref_type: null, ref_id: null, reverses_id: t.reverses, reason: t.reason, actor_type: null, actor_id: null, created_at: t.at, entries};
+  return {v: 1, ledger: 'general', seq: t.seq, type: t.type, idempotency_key: t.key, period_id: t.period, ref_type: null, ref_id: null, reverses_id: t.reverses, reason: t.reason, actor_type: null, actor_id: null, metadata: null, fingerprint: null, created_at: t.at, entries};
 }
 
 const refuse = (title, text) => ({bad: true, title, text});
@@ -515,7 +518,7 @@ async function closeMonth() {
   p.heads = {...S.head};
   if (signer) {
     try {
-      const msg = encode({v: 1, period_id: p.id, heads: {general: p.heads}});
+      const msg = encode({v: 1, period_id: p.id, heads: {general: p.heads}, key_id: 'demo'});
       p.sig = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('Ed25519', signer.privateKey, enc.encode(msg)))));
     } catch { p.sig = null; }
   }
