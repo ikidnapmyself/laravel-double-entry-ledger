@@ -44,4 +44,23 @@ abstract class Posting
     {
         return null;
     }
+
+    /**
+     * Stored on the transaction and hashed with it. Values are strings, integers, booleans, null or arrays of them.
+     *
+     * @return array<string, mixed>
+     */
+    public function metadata(): array
+    {
+        return [];
+    }
+
+    /**
+     * What the idempotency key was used for, such as a hash of the request. A repeated key with another
+     * fingerprint throws IdempotencyConflict. Leave amounts out when lines() computes them under the lock.
+     */
+    public function fingerprint(): ?string
+    {
+        return null;
+    }
 }

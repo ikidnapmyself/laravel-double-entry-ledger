@@ -38,7 +38,7 @@ final class Anchoring
             ->get();
 
         foreach ($periods as $period) {
-            $ref = $this->anchor->anchor(SignedHead::of($period, $this->signer->publicKey()));
+            $ref = $this->anchor->anchor(SignedHead::of($period, $period->signing_key_id === null ? null : $this->signer->publicKeyFor($period->signing_key_id)));
             $period->update(['anchor_ref' => $ref, 'anchored_at' => CarbonImmutable::now('UTC')]);
             $anchored[] = $period;
         }

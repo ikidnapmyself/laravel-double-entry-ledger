@@ -5,17 +5,19 @@ namespace Ikidnapmyself\DoubleEntryLedger\Verification;
 use Ikidnapmyself\DoubleEntryLedger\Audit\Audit;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Chain;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Ledgers;
+use Ikidnapmyself\DoubleEntryLedger\Database\LedgerDatabase;
 use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
 use Ikidnapmyself\DoubleEntryLedger\Models\AuditEntry;
 use Ikidnapmyself\DoubleEntryLedger\Models\BalanceCheckpoint;
+use Ikidnapmyself\DoubleEntryLedger\Models\ImportedKey;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerEntry;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
 use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodStatus;
+use Ikidnapmyself\DoubleEntryLedger\Postings\Import;
 use Ikidnapmyself\DoubleEntryLedger\Signing\SignedHead;
 use Ikidnapmyself\DoubleEntryLedger\Signing\Signer;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -29,26 +31,52 @@ final class Verifier
     public function __construct(private Audit $audit, private Ledgers $ledgers, private Signer $signer) {}
 
     /**
+     * Checks everything from the first entry.
+     *
      * @return list<string>
      */
     public function verify(): array
     {
+        return $this->run(null);
+    }
+
+    /**
+     * Starts each chain at the heads of the last closed period, whose signature is checked, and each balance at
+     * that period's checkpoints. History before it isn't recomputed. Without a closed period it's the full verify.
+     *
+     * @return list<string>
+     */
+    public function verifySinceLastClose(): array
+    {
+        $since = AccountingPeriod::query()->where('status', PeriodStatus::Closed)->orderByDesc('starts_on')->first();
+
+        return $this->run($since);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function run(?AccountingPeriod $since): array
+    {
+        $connection = LedgerDatabase::connection();
+
         // One snapshot, so postings that land mid-run can't show up as failures. PostgreSQL reads committed by
         // default and takes the level only as the first statement of an outermost transaction.
-        $outermost = DB::transactionLevel() === 0;
+        $outermost = $connection->transactionLevel() === 0;
 
-        $failures = DB::transaction(function () use ($outermost): array {
-            if ($outermost && DB::connection()->getDriverName() === 'pgsql') {
-                DB::statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        $failures = $connection->transaction(function () use ($connection, $outermost, $since): array {
+            if ($outermost && $connection->getDriverName() === 'pgsql') {
+                $connection->statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
             }
 
             return [
                 ...$this->periods(),
-                ...$this->ledgerChains(),
-                ...$this->auditChain(),
-                ...$this->balances(),
+                ...$this->ledgerChains($since),
+                ...$this->auditChain($since),
+                ...$this->balances($since),
                 ...$this->closedPeriods(),
-                ...$this->checkpoints(),
+                ...$this->checkpoints($since),
+                ...$this->importedKeys(),
             ];
         });
 
@@ -94,7 +122,7 @@ final class Verifier
     /**
      * @return list<string>
      */
-    private function ledgerChains(): array
+    private function ledgerChains(?AccountingPeriod $since): array
     {
         $failures = [];
         $periodStarts = AccountingPeriod::query()->get()->mapWithKeys(fn (AccountingPeriod $period): array => [$period->id => $period->starts_on->toDateString()]);
@@ -102,12 +130,23 @@ final class Verifier
         foreach ($this->chains() as $name) {
             $head = LedgerHead::query()->find($name);
             $publishedHeads = $this->publishedHeads($name);
-            $expectedSeq = 1;
-            $previous = $this->ledgers->genesis($name);
+            [$startSeq, $previous] = $this->start($name, $since);
+            $expectedSeq = $startSeq + 1;
             $previousStartsOn = '';
+
+            if ($startSeq > 0) {
+                $trusted = LedgerTransaction::query()->where('ledger', $name)->where('seq', $startSeq)->first();
+
+                if ($trusted === null || ! hash_equals($previous, $trusted->hash)) {
+                    $failures[] = "{$name} seq {$startSeq}: differs from the head of the last closed period.";
+                }
+
+                $previousStartsOn = (string) ($periodStarts[$trusted->period_id ?? ''] ?? '');
+            }
 
             $transactions = LedgerTransaction::query()
                 ->where('ledger', $name)
+                ->where('seq', '>', $startSeq)
                 ->with('entries.account')
                 ->lazyById(500, 'seq');
 
@@ -194,15 +233,23 @@ final class Verifier
     /**
      * @return list<string>
      */
-    private function auditChain(): array
+    private function auditChain(?AccountingPeriod $since): array
     {
         $failures = [];
         $head = LedgerHead::query()->find(Chain::AUDIT);
         $publishedHeads = $this->publishedHeads(Chain::AUDIT);
-        $expectedSeq = 1;
-        $previous = Chain::GENESIS;
+        [$startSeq, $previous] = $this->start(Chain::AUDIT, $since);
+        $expectedSeq = $startSeq + 1;
 
-        foreach (AuditEntry::query()->lazyById(500, 'seq') as $entry) {
+        if ($startSeq > 0) {
+            $trusted = AuditEntry::query()->where('seq', $startSeq)->first();
+
+            if ($trusted === null || ! hash_equals($previous, $trusted->hash)) {
+                $failures[] = "audit seq {$startSeq}: differs from the head of the last closed period.";
+            }
+        }
+
+        foreach (AuditEntry::query()->where('seq', '>', $startSeq)->lazyById(500, 'seq') as $entry) {
             if ($entry->seq !== $expectedSeq) {
                 $failures[] = "audit: expected seq {$expectedSeq}, found {$entry->seq}.";
                 $expectedSeq = $entry->seq;
@@ -235,25 +282,45 @@ final class Verifier
     }
 
     /**
+     * Where a chain's check starts: its genesis, or the head the last closed period stored for it.
+     *
+     * @return array{int, string}
+     */
+    private function start(string $chain, ?AccountingPeriod $since): array
+    {
+        $head = $since?->heads[$chain] ?? null;
+
+        if ($head === null) {
+            return [0, $this->ledgers->genesis($chain)];
+        }
+
+        return [(int) $head['seq'], (string) $head['hash']];
+    }
+
+    /**
      * Cached balances match the entries, an account goes below 0 only if it may or a line overdrew it, and each
-     * ledger sums to zero in every currency.
+     * ledger sums to zero in every currency. Since a closed period, an account's entries are its checkpoint plus
+     * the entries after it.
      *
      * @return list<string>
      */
-    private function balances(): array
+    private function balances(?AccountingPeriod $since): array
     {
         $failures = [];
-        $totals = LedgerEntry::query()
-            ->toBase()
-            ->selectRaw('account_id, sum(amount) as total')
-            ->groupBy('account_id')
-            ->pluck('total', 'account_id');
+        $totals = $this->entryTotals($since === null ? null : $since->starts_on->toDateString());
+
+        if ($since !== null) {
+            foreach (BalanceCheckpoint::query()->where('period_id', $since->id)->pluck('balance', 'account_id') as $account => $balance) {
+                $totals[$account] = ($totals[$account] ?? 0) + (int) $balance;
+            }
+        }
+
         $overdrawn = LedgerEntry::query()->where('overdraws', true)->distinct()->pluck('account_id')->flip();
         $sums = [];
 
         foreach (LedgerAccount::query()->lazyById() as $account) {
             $name = "{$account->code}/{$account->owner_key}/{$account->currency}";
-            $total = (int) ($totals[$account->id] ?? 0);
+            $total = $totals[$account->id] ?? 0;
 
             if ($total !== $account->cached_balance) {
                 $failures[] = "Account {$name}: cached {$account->cached_balance}, entries {$total}.";
@@ -278,8 +345,23 @@ final class Verifier
     }
 
     /**
-     * Every closed period has a close time, a close record with the same heads and signature, and a signature
-     * that holds. Nothing was written into it after it closed.
+     * @return array<string, int> account id => sum of its entries in periods that start after the date, or in all
+     */
+    private function entryTotals(?string $after): array
+    {
+        return LedgerEntry::query()
+            ->when($after !== null, fn ($query) => $query->whereIn('period_id', AccountingPeriod::query()->where('starts_on', '>', $after)->select('id')))
+            ->toBase()
+            ->selectRaw('account_id, sum(amount) as total')
+            ->groupBy('account_id')
+            ->pluck('total', 'account_id')
+            ->map(fn (mixed $total): int => (int) $total)
+            ->all();
+    }
+
+    /**
+     * Every closed period has a close time, a close record with the same heads, signature and key, and a
+     * signature that holds under a trusted key. Nothing was written into it after it closed.
      *
      * @return list<string>
      */
@@ -310,21 +392,29 @@ final class Verifier
                 if ($period->signature !== ($record->payload['signature'] ?? null)) {
                     $failures[] = "{$label}: signature differs from its close record.";
                 }
+
+                if ($period->signing_key_id !== ($record->payload['key_id'] ?? null)) {
+                    $failures[] = "{$label}: signing key differs from its close record.";
+                }
             }
 
             if ($period->signature !== null) {
-                if ($this->signer->publicKey() === null) {
-                    $failures[] = "{$label}: signed, but no public key is configured to check it.";
-                } elseif (! $this->signer->verify(SignedHead::of($period, null)->message(), $period->signature)) {
+                if ($period->signing_key_id === null) {
+                    $failures[] = "{$label}: signed, but no key ID is stored.";
+                } elseif ($this->signer->publicKeyFor($period->signing_key_id) === null) {
+                    $failures[] = "{$label}: signed with key {$period->signing_key_id}, which isn't a trusted public key.";
+                } elseif (! $this->signer->verify(SignedHead::of($period, null)->message(), $period->signature, $period->signing_key_id)) {
                     $failures[] = "{$label}: signature does not match its heads.";
                 }
             }
         }
 
+        $transactions = (new LedgerTransaction)->getTable();
+        $periods = (new AccountingPeriod)->getTable();
         $late = LedgerTransaction::query()
-            ->join('ledger_periods', 'ledger_periods.id', '=', 'ledger_transactions.period_id')
-            ->where('ledger_periods.status', PeriodStatus::Closed)
-            ->whereColumn('ledger_transactions.created_at', '>', 'ledger_periods.closed_at')
+            ->join($periods, "{$periods}.id", '=', "{$transactions}.period_id")
+            ->where("{$periods}.status", PeriodStatus::Closed)
+            ->whereColumn("{$transactions}.created_at", '>', "{$periods}.closed_at")
             ->count();
 
         if ($late > 0) {
@@ -335,15 +425,21 @@ final class Verifier
     }
 
     /**
-     * Each closed period's checkpoints equal the entries up to and including it.
+     * Each closed period's checkpoints equal the entries up to and including it. Since a closed period, only
+     * the periods after it.
      *
      * @return list<string>
      */
-    private function checkpoints(): array
+    private function checkpoints(?AccountingPeriod $since): array
     {
         $failures = [];
+        $periods = AccountingPeriod::query()
+            ->where('status', PeriodStatus::Closed)
+            ->when($since !== null, fn ($query) => $query->where('starts_on', '>', $since?->starts_on->toDateString()))
+            ->orderBy('starts_on')
+            ->get();
 
-        foreach (AccountingPeriod::query()->where('status', PeriodStatus::Closed)->orderBy('starts_on')->get() as $period) {
+        foreach ($periods as $period) {
             $label = $period->label();
             $totals = LedgerEntry::query()
                 ->whereIn('period_id', AccountingPeriod::query()->where('starts_on', '<=', $period->starts_on->toDateString())->select('id'))
@@ -365,6 +461,48 @@ final class Verifier
                 } elseif ((int) $checkpoints[$account->id] !== $total) {
                     $failures[] = "{$label}: checkpoint for account {$name} is {$checkpoints[$account->id]}, entries {$total}.";
                 }
+            }
+        }
+
+        return $failures;
+    }
+
+    /**
+     * Imported idempotency keys hang off an import, on its ledger, and match the digest its hashed metadata holds.
+     *
+     * @return list<string>
+     */
+    private function importedKeys(): array
+    {
+        $failures = [];
+        $keys = ImportedKey::query()->orderBy('idempotency_key')->get()->groupBy('transaction_id');
+        $imports = LedgerTransaction::query()->where('type', Import::TYPE)->get()->keyBy('id');
+
+        foreach ($keys as $transactionId => $rows) {
+            $import = $imports->get($transactionId);
+
+            if ($import === null) {
+                $failures[] = "Imported keys point at transaction {$transactionId}, which isn't an import.";
+
+                continue;
+            }
+
+            if ($rows->contains(fn (ImportedKey $key): bool => $key->ledger !== $import->ledger)) {
+                $failures[] = "{$import->ledger} seq {$import->seq}: imported keys on another ledger.";
+            }
+        }
+
+        foreach ($imports as $import) {
+            $rows = $keys->get($import->id, collect());
+            $claimed = $import->metadata['imported_keys'] ?? ['count' => 0, 'sha256' => Import::digest([])];
+            $actual = Import::digest(array_values($rows->map(fn (ImportedKey $key): array => [
+                'key' => $key->idempotency_key,
+                'type' => $key->type,
+                'fingerprint' => $key->fingerprint,
+            ])->all()));
+
+            if (! is_array($claimed) || ($claimed['count'] ?? null) !== $rows->count() || ($claimed['sha256'] ?? null) !== $actual) {
+                $failures[] = "{$import->ledger} seq {$import->seq}: imported keys differ from the import.";
             }
         }
 

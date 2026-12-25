@@ -3,6 +3,7 @@
 namespace Ikidnapmyself\DoubleEntryLedger\Models;
 
 use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\AppendOnly;
+use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\LedgerTable;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -19,11 +20,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class LedgerEntry extends Model
 {
-    use AppendOnly, HasUuids;
+    use AppendOnly, HasUuids, LedgerTable;
 
     public $timestamps = false;
 
-    protected $table = 'ledger_entries';
+    protected const LEDGER_TABLE = 'entries';
 
     protected $fillable = ['transaction_id', 'account_id', 'amount', 'overdraws', 'period_id'];
 

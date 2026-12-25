@@ -3,12 +3,12 @@
 namespace Ikidnapmyself\DoubleEntryLedger\Postings;
 
 use Ikidnapmyself\DoubleEntryLedger\Audit\Audit;
+use Ikidnapmyself\DoubleEntryLedger\Database\LedgerDatabase;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\AlreadyReversed;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\NotReversible;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
 /**
@@ -28,7 +28,7 @@ final class Reversals
             throw new NotReversible("Transactions of type {$original->type} change state outside the ledger and can't be reversed.");
         }
 
-        return DB::transaction(function () use ($original, $reason, $actor): LedgerTransaction {
+        return LedgerDatabase::connection()->transaction(function () use ($original, $reason, $actor): LedgerTransaction {
             $reversal = $this->writer->post(new Reversal($original, $reason, $actor));
 
             if (! $reversal->wasRecentlyCreated) {

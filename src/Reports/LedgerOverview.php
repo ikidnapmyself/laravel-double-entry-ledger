@@ -15,7 +15,7 @@ use Illuminate\Pagination\LengthAwarePaginator;
  *
  * @phpstan-type AccountRow array{id: string, ledger: string, code: string, owner_key: string, currency: string, balance: int}
  * @phpstan-type EntryRow array{account_id: string, code: string, owner_key: string, currency: string, amount: int}
- * @phpstan-type TransactionRow array{id: string, ledger: string, seq: int, type: string, ref_type: string|null, ref_id: string|null, reason: string|null, reverses: string|null, at: string, entries: list<EntryRow>}
+ * @phpstan-type TransactionRow array{id: string, ledger: string, seq: int, type: string, ref_type: string|null, ref_id: string|null, reason: string|null, reverses: string|null, metadata: array<string, mixed>|null, at: string, entries: list<EntryRow>}
  * @phpstan-type PeriodRow array{id: string, starts_on: string, ends_on: string|null, cadence: string, status: string, closed_at: string|null, anchored_at: string|null}
  * @phpstan-type ActivityDay array{date: string, currency: string, volume: int}
  * @phpstan-type AuditRow array{seq: int, action: string, actor_type: string|null, actor_id: string|null, subject_type: string|null, subject_id: string|null, reason: string|null, at: string}
@@ -94,6 +94,7 @@ final class LedgerOverview
             'ref_id' => $transaction->ref_id,
             'reason' => $transaction->reason,
             'reverses' => $transaction->reverses_id,
+            'metadata' => $transaction->metadata,
             'at' => $transaction->created_at->toIso8601String(),
             'entries' => array_values($transaction->entries
                 ->sortBy(fn (LedgerEntry $entry): int => $entry->amount)
@@ -118,17 +119,17 @@ final class LedgerOverview
     public function activity(CarbonImmutable $from, CarbonImmutable $to): array
     {
         $range = [$from->startOfDay(), $to->endOfDay()];
-
         $daily = array_values(LedgerEntry::query()
-            ->join('ledger_transactions', 'ledger_transactions.id', '=', 'ledger_entries.transaction_id')
-            ->join('ledger_accounts', 'ledger_accounts.id', '=', 'ledger_entries.account_id')
-            ->whereBetween('ledger_transactions.created_at', $range)
-            ->where('ledger_entries.amount', '>', 0)
+            ->from((new LedgerEntry)->getTable().' as e')
+            ->join((new LedgerTransaction)->getTable().' as t', 't.id', '=', 'e.transaction_id')
+            ->join((new LedgerAccount)->getTable().' as a', 'a.id', '=', 'e.account_id')
+            ->whereBetween('t.created_at', $range)
+            ->where('e.amount', '>', 0)
             ->toBase()
-            ->selectRaw('DATE(ledger_transactions.created_at) as day, ledger_accounts.currency as currency, SUM(ledger_entries.amount) as volume')
-            ->groupBy('day', 'ledger_accounts.currency')
+            ->selectRaw('DATE(t.created_at) as day, a.currency as currency, SUM(e.amount) as volume')
+            ->groupBy('day', 'a.currency')
             ->orderBy('day')
-            ->orderBy('ledger_accounts.currency')
+            ->orderBy('a.currency')
             ->get()
             ->map(fn (object $row): array => ['date' => substr((string) $row->day, 0, 10), 'currency' => (string) $row->currency, 'volume' => (int) $row->volume])
             ->all());

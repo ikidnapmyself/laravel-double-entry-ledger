@@ -4,6 +4,7 @@ namespace Ikidnapmyself\DoubleEntryLedger\Models;
 
 use Carbon\CarbonImmutable;
 use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\AppendOnly;
+use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\LedgerTable;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
@@ -26,6 +27,8 @@ use LogicException;
  * @property string|null $reason
  * @property string|null $actor_type
  * @property string|null $actor_id
+ * @property array<string, mixed>|null $metadata
+ * @property string|null $fingerprint
  * @property string $prev_hash
  * @property string $hash
  * @property CarbonImmutable $created_at
@@ -34,13 +37,13 @@ use LogicException;
  */
 class LedgerTransaction extends Model
 {
-    use AppendOnly, HasUuids;
+    use AppendOnly, HasUuids, LedgerTable;
 
     public $timestamps = false;
 
-    protected $table = 'ledger_transactions';
+    protected const LEDGER_TABLE = 'transactions';
 
-    protected $fillable = ['ledger', 'seq', 'hash_version', 'type', 'idempotency_key', 'period_id', 'ref_type', 'ref_id', 'reverses_id', 'reason', 'actor_type', 'actor_id', 'prev_hash', 'hash', 'created_at'];
+    protected $fillable = ['ledger', 'seq', 'hash_version', 'type', 'idempotency_key', 'period_id', 'ref_type', 'ref_id', 'reverses_id', 'reason', 'actor_type', 'actor_id', 'metadata', 'fingerprint', 'prev_hash', 'hash', 'created_at'];
 
     protected $dateFormat = 'Y-m-d H:i:s.u';
 
@@ -112,6 +115,8 @@ class LedgerTransaction extends Model
             'reason' => $this->reason,
             'actor_type' => $this->actor_type,
             'actor_id' => $this->actor_id,
+            'metadata' => $this->metadata,
+            'fingerprint' => $this->fingerprint,
             'created_at' => $this->created_at->utc()->format('Y-m-d\TH:i:s.u'),
             'entries' => $entries,
         ];
@@ -137,6 +142,7 @@ class LedgerTransaction extends Model
         return [
             'seq' => 'integer',
             'hash_version' => 'integer',
+            'metadata' => 'array',
             'created_at' => 'immutable_datetime',
         ];
     }

@@ -3,6 +3,7 @@
 namespace Ikidnapmyself\DoubleEntryLedger\Models;
 
 use Carbon\CarbonImmutable;
+use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\LedgerTable;
 use Ikidnapmyself\DoubleEntryLedger\Periods\Cadence;
 use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodStatus;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
@@ -17,6 +18,7 @@ use Illuminate\Database\Eloquent\Relations\MorphTo;
  * @property PeriodStatus $status
  * @property array<string, array{seq: int, hash: string}>|null $heads
  * @property string|null $signature
+ * @property string|null $signing_key_id
  * @property CarbonImmutable|null $closed_at
  * @property string|null $closed_by_type
  * @property string|null $closed_by_id
@@ -27,11 +29,11 @@ use Illuminate\Database\Eloquent\Relations\MorphTo;
  */
 class AccountingPeriod extends Model
 {
-    use HasUuids;
+    use HasUuids, LedgerTable;
 
-    protected $table = 'ledger_periods';
+    protected const LEDGER_TABLE = 'periods';
 
-    protected $fillable = ['starts_on', 'ends_on', 'cadence', 'status', 'heads', 'signature', 'closed_at', 'closed_by_type', 'closed_by_id', 'anchor_ref', 'anchored_at'];
+    protected $fillable = ['starts_on', 'ends_on', 'cadence', 'status', 'heads', 'signature', 'signing_key_id', 'closed_at', 'closed_by_type', 'closed_by_id', 'anchor_ref', 'anchored_at'];
 
     protected $dateFormat = 'Y-m-d H:i:s.u';
 

@@ -4,6 +4,7 @@ namespace Ikidnapmyself\DoubleEntryLedger\Models;
 
 use Carbon\CarbonImmutable;
 use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\AppendOnly;
+use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\LedgerTable;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
@@ -26,11 +27,11 @@ use LogicException;
  */
 class AuditEntry extends Model
 {
-    use AppendOnly, HasUuids;
+    use AppendOnly, HasUuids, LedgerTable;
 
     public $timestamps = false;
 
-    protected $table = 'ledger_audit_log';
+    protected const LEDGER_TABLE = 'audit_log';
 
     protected $fillable = ['seq', 'hash_version', 'action', 'actor_type', 'actor_id', 'subject_type', 'subject_id', 'reason', 'payload', 'prev_hash', 'hash', 'created_at'];
 

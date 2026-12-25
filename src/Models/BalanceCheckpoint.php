@@ -3,6 +3,7 @@
 namespace Ikidnapmyself\DoubleEntryLedger\Models;
 
 use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\AppendOnly;
+use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\LedgerTable;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 
@@ -16,11 +17,11 @@ use Illuminate\Database\Eloquent\Model;
  */
 class BalanceCheckpoint extends Model
 {
-    use AppendOnly, HasUuids;
+    use AppendOnly, HasUuids, LedgerTable;
 
     public $timestamps = false;
 
-    protected $table = 'ledger_balance_checkpoints';
+    protected const LEDGER_TABLE = 'balance_checkpoints';
 
     protected $fillable = ['account_id', 'period_id', 'balance'];
 

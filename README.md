@@ -7,7 +7,7 @@ A double-entry ledger for Laravel. Every posting balances to zero in each curren
 - **Double entry.** A posting has two or more lines that sum to zero per currency. Amounts are signed integers in the currency's minor unit.
 - **Multi-currency, no default.** Every account names an ISO 4217 currency when it's created. Each currency balances on its own. Exchange rates come from a source you plug in.
 - **Append-only.** Transactions, entries, checkpoints and the audit log throw on update and delete. Every posting takes an idempotency key. A repeated key returns the original transaction.
-- **Hash chain.** Each transaction stores the hash of the one before it in its ledger. `ledger:verify` recomputes every chain, every balance and every closed period.
+- **Hash chain.** Each transaction stores the hash of the one before it in its ledger. `ledger:verify` recomputes every chain, every balance and every closed period, in full or from the last close.
 - **Optional periods.** `weekly` (ISO weeks), `monthly`, `quarterly`, `yearly` or `none`. Periods never overlap or leave gaps.
 - **Signed, anchored heads.** At a close, the last hash of every chain becomes the period's head. With a key, the head is signed. With an anchor, it's written to a disk you can't overwrite.
 - **Concurrency-safe.** Writers lock the ledger head, then accounts in id order. The concurrency tests run on MySQL and PostgreSQL.
@@ -73,18 +73,13 @@ Post it, read the balance, and verify:
 
 ```php
 use App\Ledger\Grant;
-use Ikidnapmyself\DoubleEntryLedger\Accounts\Accounts;
-use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
+use Ikidnapmyself\DoubleEntryLedger\Accounts\Balances;
 use Ikidnapmyself\DoubleEntryLedger\Postings\LedgerWriter;
 use Ikidnapmyself\DoubleEntryLedger\Verification\Verifier;
 
 $transaction = app(LedgerWriter::class)->post(new Grant($user, 1000));
 
-LedgerAccount::query()
-    ->where('owner_key', Accounts::ownerKey($user))
-    ->where('code', 'wallet')
-    ->where('currency', 'EUR')
-    ->value('cached_balance'); // 1000
+app(Balances::class)->balance('general', 'wallet', 'EUR', $user); // 1000
 
 app(Verifier::class)->verify(); // []
 ```
@@ -99,16 +94,39 @@ php artisan ledger:verify
 
 1. finds or opens the current period, with a shared lock;
 2. locks the ledger's head, which serializes writers on one ledger;
-3. returns the original transaction if the idempotency key exists. The same key on another type or ledger throws `IdempotencyConflict`;
+3. returns the original transaction if the idempotency key exists, or was imported. The same key on another type or ledger, or with another fingerprint, throws `IdempotencyConflict`;
 4. asks the posting for its lines, then locks every account in id order;
 5. checks the lines: at least two, none zero, one ledger, zero per currency, and no account below 0 unless it allows that or the line overdraws it;
 6. writes the transaction, its entries, the cached balances and the new head.
 
-A posting can override `ref()` to link a model, `actor()` to record who asked, and `reason()`. Each refusal is its own exception under `Ikidnapmyself\DoubleEntryLedger\Exceptions`, all extending `LedgerException`.
+A posting can override `ref()` to link a model, `actor()` to record who asked, and `reason()`.
+
+`metadata()` returns an array that is stored on the transaction and hashed with it, so the verifier catches an edit to it. Values are strings, integers, booleans, null or arrays of them. Floats are refused, because databases can write them back in another form.
+
+`fingerprint()` says what the idempotency key was used for, such as a hash of the request. It's stored and hashed. A repeated key with another fingerprint throws `IdempotencyConflict`. Without one, a repeated key returns the original as before. Keep amounts out of the fingerprint when `lines()` computes them under the lock.
+
+Once the outermost database transaction around a new posting commits, the writer dispatches `Ikidnapmyself\DoubleEntryLedger\Events\TransactionPosted`. A rollback or a repeated key dispatches nothing.
+
+Each refusal is its own exception under `Ikidnapmyself\DoubleEntryLedger\Exceptions`, all extending `LedgerException`.
 
 `Accounts::system($code, $currency)` resolves an account the app holds. `Accounts::of($model, $code, $currency)` resolves one a model owns, through a polymorphic owner. Each is created on first use. An owner can hold the same code in several currencies.
 
 `Wallet` builds the debit side of a posting from one account: `spend()` refuses to take it below 0, and `charge()` takes the full amount and marks the line as an overdraw.
+
+## Reading balances
+
+`Balances` reads an account by ledger, code, currency and owner, and never creates one. Leave the owner out for a system account.
+
+```php
+use Ikidnapmyself\DoubleEntryLedger\Accounts\Balances;
+
+$balances = app(Balances::class);
+
+$balances->balance('general', 'wallet', 'EUR', $user);        // 0 if the account doesn't exist yet
+$balances->balance('general', 'revenue', 'EUR');               // a system account
+$balances->account('general', 'wallet', 'EUR', $user);        // the LedgerAccount, or null
+$balances->history('general', 'wallet', 'EUR', $user, perPage: 25, page: 1); // entries, newest first, each with its transaction
+```
 
 ## Reversals
 
@@ -155,6 +173,8 @@ php artisan ledger:keygen
 
 Put the secret key in `LEDGER_SIGNING_SECRET_KEY`. Every close then signs the period's heads with Ed25519. Keep the secret key out of the database and its backups. A host that only verifies needs `LEDGER_SIGNING_PUBLIC_KEY`.
 
+Each closed period stores the ID of the key that signed it, and the ID is part of the signed message. To rotate, put the new secret key in `LEDGER_SIGNING_SECRET_KEY`, and the old public key in `LEDGER_SIGNING_TRUSTED_PUBLIC_KEYS`, which takes a comma-separated list. Earlier periods then verify against the old key, and new closes sign with the new one. A period signed by a key that's no longer trusted fails verification.
+
 To keep a copy outside the database, point the anchor at a filesystem disk:
 
 ```dotenv
@@ -170,7 +190,7 @@ Anyone holding an anchored file can check it with the public key alone:
 use Ikidnapmyself\DoubleEntryLedger\Signing\SignedHead;
 
 $head = json_decode(file_get_contents($path), true);
-$message = SignedHead::messageFor($head['period_id'], $head['starts_on'], $head['ends_on'], $head['heads']);
+$message = SignedHead::messageFor($head['period_id'], $head['starts_on'], $head['ends_on'], $head['heads'], $head['key_id']);
 
 sodium_crypto_sign_verify_detached(base64_decode($head['signature']), $message, base64_decode($head['public_key']));
 ```
@@ -183,7 +203,10 @@ sodium_crypto_sign_verify_detached(base64_decode($head['signature']), $message, 
 - each transaction: two or more entries, one ledger, one period, zero per currency;
 - periods follow each other without gaps or overlap;
 - cached balances against the entries, accounts below 0, and each ledger at zero per currency;
-- closed periods: their close record, signature, balance checkpoints and published heads, and nothing written into them after the close.
+- closed periods: their close record, signature and signing key, balance checkpoints and published heads, and nothing written into them after the close;
+- imported idempotency keys against the digest in their import's hashed metadata.
+
+On a long history, `ledger:verify --since-last-close` and `Verifier::verifySinceLastClose()` start each chain at the head the last closed period stored, and each balance at that period's checkpoint. They check that the stored head still matches its row, and recompute everything after it. History before the close isn't recomputed, so keep running the full verify now and then. Without a closed period, both run the full verify.
 
 Failures come back as a list of sentences, are logged as critical, and are written to the audit log when it still accepts writes.
 
@@ -209,6 +232,36 @@ To move from another ledger without rewriting its history, set the new ledger's 
 ```
 
 The first transaction then chains onto it, and anyone holding the old head can follow the history across both.
+
+To move an app that kept balances some other way, import its opening balances along with the idempotency keys it already used. Posting one of those keys again returns the import and posts nothing, so an old grant can't be paid twice:
+
+```php
+use Ikidnapmyself\DoubleEntryLedger\Accounts\Accounts;
+use Ikidnapmyself\DoubleEntryLedger\Accounts\Line;
+use Ikidnapmyself\DoubleEntryLedger\Postings\Importer;
+
+app(Importer::class)->import('general', 'import:2026-12', fn (Accounts $accounts): array => [
+    new Line($accounts->system('opening', 'EUR', allowsNegative: true), -1500),
+    new Line($accounts->of($ann, 'wallet', 'EUR'), 1000),
+    new Line($accounts->of($bob, 'wallet', 'EUR'), 500),
+], usedKeys: [
+    ['key' => "grant:{$ann->id}", 'type' => 'grant'],
+    ['key' => "grant:{$bob->id}", 'type' => 'grant', 'fingerprint' => 'optional'],
+], reason: 'moved from the old billing tables');
+```
+
+The import is one posting of type `import`, balanced like any other. Its hashed metadata holds the count and a SHA-256 digest of the used keys, so the verifier catches a key added, removed or changed later. Running the same import again returns it. A used key that's already posted or imported throws `IdempotencyConflict`, and nothing is written.
+
+## Database
+
+The ledger uses the default connection and tables named `ledger_*`. Before migrating, you can move it:
+
+```dotenv
+LEDGER_DB_CONNECTION=accounting   # every model, transaction and the migration use it
+LEDGER_TABLE_PREFIX=acct_         # acct_ledger_transactions, acct_ledger_entries, …
+```
+
+The prefix keeps the package's tables apart from an app's own `ledger_*` tables. Foreign keys and joins follow it.
 
 ## Reports
 

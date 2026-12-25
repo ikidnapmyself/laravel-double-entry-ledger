@@ -3,6 +3,15 @@
 return [
 
     /*
+    | The connection every ledger model, transaction and the migration use, null for the default one. The prefix
+    | goes in front of every table name, so `acct_` gives `acct_ledger_transactions`. Set both before migrating.
+    */
+    'database' => [
+        'connection' => env('LEDGER_DB_CONNECTION'),
+        'table_prefix' => env('LEDGER_TABLE_PREFIX', ''),
+    ],
+
+    /*
     | Every ledger is its own hash chain. Name the ones your app posts to. A ledger's `genesis` is the
     | previous hash of its first transaction: leave it null for 64 zeros, or set the last head of a ledger
     | you're migrating from, so the new chain continues the old one.
@@ -41,6 +50,10 @@ return [
     'signing' => [
         'secret_key' => env('LEDGER_SIGNING_SECRET_KEY'),
         'public_key' => env('LEDGER_SIGNING_PUBLIC_KEY'),
+
+        // Keys that signed earlier periods, kept after a rotation so those signatures still verify. Each closed
+        // period stores the ID of the key that signed it.
+        'trusted_public_keys' => array_values(array_filter(explode(',', (string) env('LEDGER_SIGNING_TRUSTED_PUBLIC_KEYS', '')))),
     ],
 
     /*

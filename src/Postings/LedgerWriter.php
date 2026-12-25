@@ -8,14 +8,18 @@ use Ikidnapmyself\DoubleEntryLedger\Accounts\Line;
 use Ikidnapmyself\DoubleEntryLedger\Audit\Audit;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Chain;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Ledgers;
+use Ikidnapmyself\DoubleEntryLedger\Database\LedgerDatabase;
+use Ikidnapmyself\DoubleEntryLedger\Events\TransactionPosted;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\IdempotencyConflict;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\InsufficientBalance;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\UnbalancedPosting;
+use Ikidnapmyself\DoubleEntryLedger\Models\ImportedKey;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
 use Ikidnapmyself\DoubleEntryLedger\Periods\Periods;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Contracts\Events\Dispatcher;
+use InvalidArgumentException;
 use LogicException;
 
 /**
@@ -30,7 +34,7 @@ final class LedgerWriter
      */
     public const ATTEMPTS = 3;
 
-    public function __construct(private Ledgers $ledgers, private Periods $periods) {}
+    public function __construct(private Ledgers $ledgers, private Periods $periods, private Dispatcher $events) {}
 
     /**
      * Posts once per idempotency key. A repeated key returns the original transaction, whose
@@ -40,8 +44,17 @@ final class LedgerWriter
     {
         $ledger = $posting->ledger();
         $this->ledgers->assertKnown($ledger);
+        $metadata = $posting->metadata();
+        Metadata::assertValid($metadata);
+        $fingerprint = $posting->fingerprint();
 
-        return DB::transaction(function () use ($posting, $ledger): LedgerTransaction {
+        if ($fingerprint !== null && ($fingerprint === '' || strlen($fingerprint) > 191)) {
+            throw new InvalidArgumentException('A fingerprint is 1 to 191 characters long.');
+        }
+
+        $connection = LedgerDatabase::connection();
+
+        return $connection->transaction(function () use ($posting, $ledger, $metadata, $fingerprint, $connection): LedgerTransaction {
             $now = CarbonImmutable::now('UTC');
             $period = $this->periods->current($now);
             $this->ledgers->ensureHead($ledger);
@@ -52,11 +65,17 @@ final class LedgerWriter
             $existing = LedgerTransaction::query()->where('idempotency_key', $posting->idempotencyKey())->sharedLock()->first();
 
             if ($existing !== null) {
-                if ($existing->type !== $posting->type() || $existing->ledger !== $ledger) {
-                    throw new IdempotencyConflict("Key {$posting->idempotencyKey()} already belongs to a {$existing->ledger} {$existing->type} posting.");
-                }
+                self::assertSameUse($posting, $existing->ledger, $existing->type, $existing->fingerprint);
 
                 return $existing;
+            }
+
+            $imported = ImportedKey::query()->where('idempotency_key', $posting->idempotencyKey())->sharedLock()->first();
+
+            if ($imported !== null) {
+                self::assertSameUse($posting, $imported->ledger, $imported->type, $imported->fingerprint);
+
+                return $imported->transaction;
             }
 
             $lines = $this->lockAccounts($posting->lines(new Accounts($ledger)));
@@ -78,6 +97,8 @@ final class LedgerWriter
                 'reason' => $posting->reason(),
                 'actor_type' => $actor?->getMorphClass(),
                 'actor_id' => Audit::key($actor),
+                'metadata' => $metadata === [] ? null : $metadata,
+                'fingerprint' => $fingerprint,
                 'prev_hash' => $head->hash,
                 'created_at' => $now,
             ]);
@@ -98,9 +119,26 @@ final class LedgerWriter
             }
 
             $head->update(['seq' => $transaction->seq, 'hash' => $transaction->hash]);
+            $connection->afterCommit(fn () => $this->events->dispatch(new TransactionPosted($transaction)));
 
             return $transaction;
         }, self::ATTEMPTS);
+    }
+
+    /**
+     * A repeated key must come from the same ledger and type. With a fingerprint, it must match the stored one.
+     */
+    private static function assertSameUse(Posting $posting, string $ledger, string $type, ?string $fingerprint): void
+    {
+        $key = $posting->idempotencyKey();
+
+        if ($type !== $posting->type() || $ledger !== $posting->ledger()) {
+            throw new IdempotencyConflict("Key {$key} already belongs to a {$ledger} {$type} posting.");
+        }
+
+        if ($posting->fingerprint() !== null && $posting->fingerprint() !== $fingerprint) {
+            throw new IdempotencyConflict("Key {$key} was used for a posting with another fingerprint.");
+        }
     }
 
     /**

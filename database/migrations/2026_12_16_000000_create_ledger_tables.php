@@ -1,14 +1,24 @@
 <?php
 
+use Ikidnapmyself\DoubleEntryLedger\Database\LedgerDatabase;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
+    public function getConnection(): ?string
+    {
+        return LedgerDatabase::connectionName();
+    }
+
     public function up(): void
     {
-        Schema::create('ledger_periods', function (Blueprint $table) {
+        $periods = LedgerDatabase::table('periods');
+        $accounts = LedgerDatabase::table('accounts');
+        $transactions = LedgerDatabase::table('transactions');
+
+        Schema::create($periods, function (Blueprint $table) {
             $table->uuid('id')->primary();
             $table->date('starts_on')->unique();
             $table->date('ends_on')->nullable();
@@ -16,6 +26,7 @@ return new class extends Migration
             $table->string('status', 16);
             $table->json('heads')->nullable();
             $table->text('signature')->nullable();
+            $table->string('signing_key_id', 64)->nullable();
             $table->dateTime('closed_at', 6)->nullable();
             $table->string('closed_by_type')->nullable();
             $table->string('closed_by_id', 64)->nullable();
@@ -24,13 +35,13 @@ return new class extends Migration
             $table->timestamps(6);
         });
 
-        Schema::create('ledger_heads', function (Blueprint $table) {
+        Schema::create(LedgerDatabase::table('heads'), function (Blueprint $table) {
             $table->string('chain', 64)->primary();
             $table->unsignedBigInteger('seq');
             $table->char('hash', 64);
         });
 
-        Schema::create('ledger_accounts', function (Blueprint $table) {
+        Schema::create($accounts, function (Blueprint $table) {
             $table->uuid('id')->primary();
             $table->string('ledger', 64);
             $table->string('code', 64);
@@ -45,20 +56,22 @@ return new class extends Migration
             $table->index(['owner_type', 'owner_id']);
         });
 
-        Schema::create('ledger_transactions', function (Blueprint $table) {
+        Schema::create($transactions, function (Blueprint $table) use ($periods) {
             $table->uuid('id')->primary();
             $table->string('ledger', 64);
             $table->unsignedBigInteger('seq');
             $table->unsignedSmallInteger('hash_version');
             $table->string('type', 64);
             $table->string('idempotency_key', 191)->unique();
-            $table->foreignUuid('period_id')->constrained('ledger_periods');
+            $table->string('fingerprint', 191)->nullable();
+            $table->foreignUuid('period_id')->constrained($periods);
             $table->string('ref_type')->nullable();
             $table->string('ref_id', 64)->nullable();
             $table->uuid('reverses_id')->nullable()->unique();
             $table->string('reason')->nullable();
             $table->string('actor_type')->nullable();
             $table->string('actor_id', 64)->nullable();
+            $table->json('metadata')->nullable();
             $table->char('prev_hash', 64);
             $table->char('hash', 64);
             $table->dateTime('created_at', 6);
@@ -67,29 +80,38 @@ return new class extends Migration
         });
 
         // PostgreSQL adds the primary key after the create, so a key that points back at this table comes after.
-        Schema::table('ledger_transactions', function (Blueprint $table) {
-            $table->foreign('reverses_id')->references('id')->on('ledger_transactions');
+        Schema::table($transactions, function (Blueprint $table) use ($transactions) {
+            $table->foreign('reverses_id')->references('id')->on($transactions);
         });
 
-        Schema::create('ledger_entries', function (Blueprint $table) {
+        Schema::create(LedgerDatabase::table('entries'), function (Blueprint $table) use ($transactions, $accounts, $periods) {
             $table->uuid('id')->primary();
-            $table->foreignUuid('transaction_id')->constrained('ledger_transactions');
-            $table->foreignUuid('account_id')->constrained('ledger_accounts');
+            $table->foreignUuid('transaction_id')->constrained($transactions);
+            $table->foreignUuid('account_id')->constrained($accounts);
             $table->bigInteger('amount');
             $table->boolean('overdraws')->default(false);
-            $table->foreignUuid('period_id')->constrained('ledger_periods');
+            $table->foreignUuid('period_id')->constrained($periods);
             $table->index(['account_id', 'period_id']);
         });
 
-        Schema::create('ledger_balance_checkpoints', function (Blueprint $table) {
+        Schema::create(LedgerDatabase::table('balance_checkpoints'), function (Blueprint $table) use ($accounts, $periods) {
             $table->uuid('id')->primary();
-            $table->foreignUuid('account_id')->constrained('ledger_accounts');
-            $table->foreignUuid('period_id')->constrained('ledger_periods');
+            $table->foreignUuid('account_id')->constrained($accounts);
+            $table->foreignUuid('period_id')->constrained($periods);
             $table->bigInteger('balance');
             $table->unique(['account_id', 'period_id']);
         });
 
-        Schema::create('ledger_audit_log', function (Blueprint $table) {
+        Schema::create(LedgerDatabase::table('imported_keys'), function (Blueprint $table) use ($transactions) {
+            $table->uuid('id')->primary();
+            $table->string('idempotency_key', 191)->unique();
+            $table->string('ledger', 64);
+            $table->string('type', 64);
+            $table->string('fingerprint', 191)->nullable();
+            $table->foreignUuid('transaction_id')->constrained($transactions);
+        });
+
+        Schema::create(LedgerDatabase::table('audit_log'), function (Blueprint $table) {
             $table->uuid('id')->primary();
             $table->unsignedBigInteger('seq')->unique();
             $table->unsignedSmallInteger('hash_version');
@@ -108,8 +130,8 @@ return new class extends Migration
 
     public function down(): void
     {
-        foreach (['ledger_audit_log', 'ledger_balance_checkpoints', 'ledger_entries', 'ledger_transactions', 'ledger_accounts', 'ledger_heads', 'ledger_periods'] as $table) {
-            Schema::dropIfExists($table);
+        foreach (['audit_log', 'imported_keys', 'balance_checkpoints', 'entries', 'transactions', 'accounts', 'heads', 'periods'] as $table) {
+            Schema::dropIfExists(LedgerDatabase::table($table));
         }
     }
 };

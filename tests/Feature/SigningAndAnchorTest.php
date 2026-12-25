@@ -58,7 +58,7 @@ it('lets an outsider check an anchored head with the public key alone', function
     $period = closeSeptemberSigned();
     $anchored = json_decode(Storage::disk('anchor')->get($period->anchor_ref), true);
 
-    $message = SignedHead::messageFor($anchored['period_id'], $anchored['starts_on'], $anchored['ends_on'], $anchored['heads']);
+    $message = SignedHead::messageFor($anchored['period_id'], $anchored['starts_on'], $anchored['ends_on'], $anchored['heads'], $anchored['key_id']);
 
     expect(sodium_crypto_sign_verify_detached(base64_decode($anchored['signature']), $message, base64_decode($anchored['public_key'])))->toBeTrue();
 });
@@ -93,7 +93,9 @@ it('reports a signed period it has no key to check', function () {
     closeSeptemberSigned();
     config(['ledger.signing.secret_key' => null]);
 
-    expect(app(Verifier::class)->verify())->toContain('Period 2026-09-01: signed, but no public key is configured to check it.');
+    $keyId = Signer::keyId($this->keys['public_key']);
+
+    expect(app(Verifier::class)->verify())->toContain("Period 2026-09-01: signed with key {$keyId}, which isn't a trusted public key.");
 });
 
 it('refuses to overwrite a different head on the disk', function () {
@@ -124,4 +126,56 @@ it('refuses a malformed secret key', function () {
     config(['ledger.signing.secret_key' => 'not-a-key']);
 
     app(Signer::class)->sign('message');
+})->throws(InvalidArgumentException::class);
+
+it('stores the signing key on the period and in the anchored head', function () {
+    $period = closeSeptemberSigned();
+    $anchored = json_decode(Storage::disk('anchor')->get($period->anchor_ref), true);
+
+    expect($period->signing_key_id)->toBe(Signer::keyId($this->keys['public_key']))
+        ->and($anchored['key_id'])->toBe($period->signing_key_id);
+});
+
+it('verifies periods signed before and after a key rotation', function () {
+    $september = closeSeptemberSigned();
+    $rotated = Signer::generate();
+    config([
+        'ledger.signing.secret_key' => $rotated['secret_key'],
+        'ledger.signing.trusted_public_keys' => [$this->keys['public_key']],
+    ]);
+
+    expect(app(Verifier::class)->verify())->toBe([]);
+
+    $this->travelTo(CarbonImmutable::parse('2026-10-15 12:00', 'UTC'));
+    postGrant('ann', 100, 'oct');
+    $this->travelTo(CarbonImmutable::parse('2026-11-07 12:00', 'UTC'));
+    $this->artisan('ledger:close-period')->assertSuccessful();
+    $october = AccountingPeriod::query()->where('starts_on', '2026-10-01')->firstOrFail();
+    $anchored = json_decode(Storage::disk('anchor')->get($october->anchor_ref), true);
+
+    expect($october->signing_key_id)->toBe(Signer::keyId($rotated['public_key']))
+        ->and($september->signing_key_id)->toBe(Signer::keyId($this->keys['public_key']))
+        ->and($anchored['public_key'])->toBe($rotated['public_key'])
+        ->and(app(Verifier::class)->verify())->toBe([]);
+
+    config(['ledger.signing.trusted_public_keys' => []]);
+
+    expect(app(Verifier::class)->verify())->toBe(["Period 2026-09-01: signed with key {$september->signing_key_id}, which isn't a trusted public key."]);
+});
+
+it('finds a key ID swapped behind the model', function () {
+    $period = closeSeptemberSigned();
+    $other = Signer::generate();
+    config(['ledger.signing.trusted_public_keys' => [$other['public_key']]]);
+
+    DB::table('ledger_periods')->where('id', $period->id)->update(['signing_key_id' => Signer::keyId($other['public_key'])]);
+
+    expect(app(Verifier::class)->verify())->toContain('Period 2026-09-01: signing key differs from its close record.')
+        ->toContain('Period 2026-09-01: signature does not match its heads.');
+});
+
+it('refuses a malformed trusted public key', function () {
+    config(['ledger.signing.trusted_public_keys' => ['not-a-key']]);
+
+    app(Signer::class)->trustedKeys();
 })->throws(InvalidArgumentException::class);

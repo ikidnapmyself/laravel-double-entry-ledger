@@ -5,10 +5,10 @@ namespace Ikidnapmyself\DoubleEntryLedger\Audit;
 use Carbon\CarbonImmutable;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Chain;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Ledgers;
+use Ikidnapmyself\DoubleEntryLedger\Database\LedgerDatabase;
 use Ikidnapmyself\DoubleEntryLedger\Models\AuditEntry;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Facades\DB;
 
 /**
  * The ledger's own audit log, a hash chain of its own. Its head is always the last lock a flow takes.
@@ -22,7 +22,7 @@ final class Audit
      */
     public function record(string $action, ?Model $subject = null, ?string $reason = null, ?Model $actor = null, array $payload = []): AuditEntry
     {
-        return DB::transaction(function () use ($action, $subject, $reason, $actor, $payload): AuditEntry {
+        return LedgerDatabase::connection()->transaction(function () use ($action, $subject, $reason, $actor, $payload): AuditEntry {
             $this->ledgers->ensureHead(Chain::AUDIT);
             $head = LedgerHead::query()->lockForUpdate()->findOrFail(Chain::AUDIT);
 

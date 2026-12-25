@@ -6,7 +6,8 @@ use Illuminate\Contracts\Config\Repository;
 use InvalidArgumentException;
 
 /**
- * Ed25519 signatures over period heads, base64 encoded.
+ * Ed25519 signatures over period heads, base64 encoded. Each signature names its key by ID, so a rotated key's
+ * signatures still verify while its public key stays trusted.
  */
 final class Signer
 {
@@ -25,9 +26,30 @@ final class Signer
         ];
     }
 
+    /**
+     * The first 16 hex characters of the SHA-256 of the raw public key.
+     */
+    public static function keyId(string $publicKey): string
+    {
+        $raw = self::decode($publicKey, SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES)
+            ?? throw new InvalidArgumentException('Not a base64 Ed25519 public key.');
+
+        return substr(hash('sha256', $raw), 0, 16);
+    }
+
     public function canSign(): bool
     {
         return $this->secretKey() !== null;
+    }
+
+    /**
+     * The ID of the key that signs new periods.
+     */
+    public function signingKeyId(): ?string
+    {
+        $secret = $this->secretKey();
+
+        return $secret === null ? null : self::keyId(base64_encode(sodium_crypto_sign_publickey_from_secretkey($secret)));
     }
 
     public function sign(string $message): ?string
@@ -37,9 +59,12 @@ final class Signer
         return $secret === null ? null : base64_encode(sodium_crypto_sign_detached($message, $secret));
     }
 
-    public function verify(string $message, string $signature): bool
+    /**
+     * Checks the signature with the trusted public key of that ID.
+     */
+    public function verify(string $message, string $signature, string $keyId): bool
     {
-        $public = $this->publicKey();
+        $public = $this->publicKeyFor($keyId);
         $publicRaw = $public === null ? null : self::decode($public, SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES);
         $signatureRaw = self::decode($signature, SODIUM_CRYPTO_SIGN_BYTES);
 
@@ -58,9 +83,7 @@ final class Signer
         $public = $this->config->get('ledger.signing.public_key');
 
         if (is_string($public) && $public !== '') {
-            if (self::decode($public, SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) === null) {
-                throw new InvalidArgumentException('ledger.signing.public_key is not a base64 Ed25519 public key.');
-            }
+            self::assertPublicKey($public, 'ledger.signing.public_key');
 
             return $public;
         }
@@ -68,6 +91,46 @@ final class Signer
         $secret = $this->secretKey();
 
         return $secret === null ? null : base64_encode(sodium_crypto_sign_publickey_from_secretkey($secret));
+    }
+
+    public function publicKeyFor(string $keyId): ?string
+    {
+        return $this->trustedKeys()[$keyId] ?? null;
+    }
+
+    /**
+     * Every public key a signature may name: the current one, the secret key's, and the trusted earlier ones.
+     *
+     * @return array<string, string> key ID => base64 public key
+     */
+    public function trustedKeys(): array
+    {
+        $keys = [];
+        $trusted = $this->config->get('ledger.signing.trusted_public_keys', []);
+
+        foreach (is_array($trusted) ? $trusted : [] as $public) {
+            if (! is_string($public) || trim($public) === '') {
+                continue;
+            }
+
+            self::assertPublicKey(trim($public), 'ledger.signing.trusted_public_keys');
+            $keys[self::keyId(trim($public))] = trim($public);
+        }
+
+        $current = $this->publicKey();
+
+        if ($current !== null) {
+            $keys[self::keyId($current)] = $current;
+        }
+
+        $secret = $this->secretKey();
+
+        if ($secret !== null) {
+            $derived = base64_encode(sodium_crypto_sign_publickey_from_secretkey($secret));
+            $keys[self::keyId($derived)] = $derived;
+        }
+
+        return $keys;
     }
 
     /**
@@ -83,6 +146,13 @@ final class Signer
 
         return self::decode($secret, SODIUM_CRYPTO_SIGN_SECRETKEYBYTES)
             ?? throw new InvalidArgumentException('ledger.signing.secret_key is not a base64 Ed25519 secret key.');
+    }
+
+    private static function assertPublicKey(string $public, string $setting): void
+    {
+        if (self::decode($public, SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) === null) {
+            throw new InvalidArgumentException("{$setting} holds a value that is not a base64 Ed25519 public key.");
+        }
     }
 
     /**

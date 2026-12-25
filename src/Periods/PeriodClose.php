@@ -6,6 +6,7 @@ use Carbon\CarbonImmutable;
 use Ikidnapmyself\DoubleEntryLedger\Audit\Audit;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Chain;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Ledgers;
+use Ikidnapmyself\DoubleEntryLedger\Database\LedgerDatabase;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\VerificationFailed;
 use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
 use Ikidnapmyself\DoubleEntryLedger\Models\BalanceCheckpoint;
@@ -16,7 +17,6 @@ use Ikidnapmyself\DoubleEntryLedger\Signing\SignedHead;
 use Ikidnapmyself\DoubleEntryLedger\Signing\Signer;
 use Ikidnapmyself\DoubleEntryLedger\Verification\Verifier;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Facades\DB;
 use LogicException;
 
 /**
@@ -46,7 +46,7 @@ final class PeriodClose
             throw new VerificationFailed($failures);
         }
 
-        return DB::transaction(function () use ($period, $actor): AccountingPeriod {
+        return LedgerDatabase::connection()->transaction(function () use ($period, $actor): AccountingPeriod {
             // Writers read the period with a shared lock, so this waits for postings in flight and blocks new ones.
             $period = AccountingPeriod::query()->lockForUpdate()->findOrFail($period->id);
 
@@ -84,23 +84,26 @@ final class PeriodClose
             $auditHead = LedgerHead::query()->lockForUpdate()->findOrFail(Chain::AUDIT);
             $heads[Chain::AUDIT] = ['seq' => $auditHead->seq, 'hash' => $auditHead->hash];
 
+            $keyId = $this->signer->signingKeyId();
             $signature = $this->signer->sign(SignedHead::messageFor(
                 $period->id,
                 $period->starts_on->toDateString(),
                 $period->ends_on?->toDateString() ?? '',
                 $heads,
+                $keyId,
             ));
 
             $period->update([
                 'status' => PeriodStatus::Closed,
                 'heads' => $heads,
                 'signature' => $signature,
+                'signing_key_id' => $keyId,
                 'closed_at' => CarbonImmutable::now('UTC'),
                 'closed_by_type' => $actor?->getMorphClass(),
                 'closed_by_id' => Audit::key($actor),
             ]);
 
-            $this->audit->record('period.closed', $period, null, $actor, ['heads' => $heads, 'signature' => $signature]);
+            $this->audit->record('period.closed', $period, null, $actor, ['heads' => $heads, 'signature' => $signature, 'key_id' => $keyId]);
 
             return $period;
         });

@@ -10,12 +10,15 @@ final class FakePosting extends Posting
 {
     /**
      * @param  list<array{code: string, owner: string, amount: int, currency?: string, ledger?: string, overdraws?: bool}>  $lines
+     * @param  array<string, mixed>  $metadata
      */
     public function __construct(
         private array $lines,
         private string $key = 'fake:1',
         private string $type = 'fake',
         private string $ledger = 'credit',
+        private array $metadata = [],
+        private ?string $fingerprint = null,
     ) {}
 
     public function ledger(): string
@@ -31,6 +34,16 @@ final class FakePosting extends Posting
     public function idempotencyKey(): string
     {
         return $this->key;
+    }
+
+    public function metadata(): array
+    {
+        return $this->metadata;
+    }
+
+    public function fingerprint(): ?string
+    {
+        return $this->fingerprint;
     }
 
     public function lines(Accounts $accounts): array

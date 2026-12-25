@@ -19,6 +19,7 @@ final readonly class SignedHead
         public string $startsOn,
         public string $endsOn,
         public array $heads,
+        public ?string $keyId,
         public ?string $signature,
         public ?string $publicKey,
     ) {}
@@ -30,6 +31,7 @@ final readonly class SignedHead
             $period->starts_on->toDateString(),
             $period->ends_on?->toDateString() ?? '',
             $period->heads ?? [],
+            $period->signing_key_id,
             $period->signature,
             $publicKey,
         );
@@ -40,13 +42,13 @@ final readonly class SignedHead
      */
     public function message(): string
     {
-        return self::messageFor($this->periodId, $this->startsOn, $this->endsOn, $this->heads);
+        return self::messageFor($this->periodId, $this->startsOn, $this->endsOn, $this->heads, $this->keyId);
     }
 
     /**
      * @param  array<string, array{seq: int, hash: string}>  $heads
      */
-    public static function messageFor(string $periodId, string $startsOn, string $endsOn, array $heads): string
+    public static function messageFor(string $periodId, string $startsOn, string $endsOn, array $heads, ?string $keyId): string
     {
         return Chain::encode([
             'v' => 1,
@@ -54,6 +56,7 @@ final readonly class SignedHead
             'starts_on' => $startsOn,
             'ends_on' => $endsOn,
             'heads' => $heads,
+            'key_id' => $keyId,
         ]);
     }
 
@@ -69,6 +72,7 @@ final readonly class SignedHead
             'ends_on' => $this->endsOn,
             'heads' => Chain::sortKeys($this->heads),
             'algorithm' => $this->signature === null ? null : 'ed25519',
+            'key_id' => $this->keyId,
             'signature' => $this->signature,
             'public_key' => $this->publicKey,
         ];

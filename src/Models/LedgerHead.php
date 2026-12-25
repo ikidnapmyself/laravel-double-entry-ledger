@@ -2,6 +2,7 @@
 
 namespace Ikidnapmyself\DoubleEntryLedger\Models;
 
+use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\LedgerTable;
 use Illuminate\Database\Eloquent\Model;
 
 /**
@@ -13,11 +14,13 @@ use Illuminate\Database\Eloquent\Model;
  */
 class LedgerHead extends Model
 {
+    use LedgerTable;
+
     public $timestamps = false;
 
     public $incrementing = false;
 
-    protected $table = 'ledger_heads';
+    protected const LEDGER_TABLE = 'heads';
 
     protected $primaryKey = 'chain';
 

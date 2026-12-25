@@ -3,6 +3,7 @@
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
 use Ikidnapmyself\DoubleEntryLedger\Postings\LedgerWriter;
+use Ikidnapmyself\DoubleEntryLedger\Tests\SeparateDatabaseTestCase;
 use Ikidnapmyself\DoubleEntryLedger\Tests\Support\Actor;
 use Ikidnapmyself\DoubleEntryLedger\Tests\Support\FakePosting;
 use Ikidnapmyself\DoubleEntryLedger\Tests\TestCase;
@@ -13,6 +14,7 @@ use Illuminate\Support\Str;
 
 pest()->extend(TestCase::class)->use(RefreshDatabase::class)->in('Feature');
 pest()->extend(TestCase::class)->use(DatabaseMigrations::class)->in('Concurrency');
+pest()->extend(SeparateDatabaseTestCase::class)->use(DatabaseMigrations::class)->in('Database');
 pest()->extend(TestCase::class)->in('Unit');
 
 function actor(string $name): Actor
