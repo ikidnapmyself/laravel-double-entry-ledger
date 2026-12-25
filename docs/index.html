@@ -151,6 +151,17 @@ tr.new td{animation:flash 1.6s ease-out}
 @keyframes flash{from{background:color-mix(in srgb,var(--teal) 30%,transparent)}to{background:transparent}}
 @media(prefers-reduced-motion:reduce){tr.new td{animation:none}}
 [hidden]{display:none!important}
+.sibs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin-top:28px}
+.sib{--c:var(--teal);border:1px solid var(--rule);border-top:4px solid var(--c);border-radius:14px;padding:22px;display:grid;gap:10px;align-content:start;background:var(--bg)}
+.sib.tracker{--c:light-dark(#1f47c4,#8aa6ff)}.sib.billing{--c:light-dark(#a3203f,#ff8fa8)}
+.sib .kind{font-size:13px;font-weight:600;color:var(--c);text-transform:uppercase;letter-spacing:.06em}
+.sib h3{font-family:"Libre Caslon Text",Georgia,serif;font-weight:400;font-size:clamp(22px,2.4vw,28px);margin:0}
+.sib p{margin:0;color:var(--soft)}
+.sib code{font-size:13px}
+.sib .row{display:flex;flex-wrap:wrap;gap:10px;margin-top:6px}
+.sib .btn{border-color:var(--c);color:var(--c)}.sib .btn.main{background:var(--c);color:#fff}
+.together{margin-top:28px;text-align:center}
+@media(max-width:800px){.sibs{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:960px){.tour,.two{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:700px){.ideas,.side{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px}.stack td{display:flow-root;border:0;padding:3px 10px;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--soft)}.stack td:empty{display:none}.stack tr.close td{padding-inline-start:10px}.stack tr.close td::before{display:none}}
@@ -167,6 +178,7 @@ tr.new td{animation:flash 1.6s ease-out}
     <a href="#words">Words</a>
     <a href="#start">For developers</a>
     <a href="#checks">Checks</a>
+    <a href="#family">Siblings</a>
     <a href="https://github.com/ikidnapmyself/laravel-double-entry-ledger">GitHub</a>
   </div>
 </nav>
@@ -379,6 +391,38 @@ app(Verifier::class)->verify(); // [] when everything checks out</pre>
       </table></div>
       <p class="note">Each cell is one job in <code>.github/workflows/ci.yml</code>. The ✓ shows what the job covers, not a live result; the badge and the Actions page show live results.</p>
     </div>
+  </div>
+</section>
+
+<section class="band" id="family" style="background:var(--panel)">
+  <div class="wrap">
+    <div class="head">
+      <h2>Charging users for AI calls? Add two siblings.</h2>
+      <p>The ledger keeps the books and knows nothing about AI. Two sibling packages meter AI calls and charge each one to a user's credit, posting through this ledger.</p>
+    </div>
+    <div class="sibs">
+      <div class="sib tracker">
+        <span class="kind">Meter</span>
+        <h3>Laravel AI cost tracker</h3>
+        <p>Records every model call, prices its tokens from your price table, caps daily usage and checks the totals against the provider's own usage report. It works on its own, with no ledger.</p>
+        <code>composer require ikidnapmyself/laravel-ai-cost-tracker</code>
+        <div class="row">
+          <a class="btn main" href="https://ikidnapmyself.github.io/laravel-ai-cost-tracker/">See the cost tracker</a>
+          <a class="btn" href="https://github.com/ikidnapmyself/laravel-ai-cost-tracker">GitHub</a>
+        </div>
+      </div>
+      <div class="sib billing">
+        <span class="kind">Bridge</span>
+        <h3>Laravel AI billing</h3>
+        <p>Puts a hold on the user's credit before each call, charges the real price after it and releases the rest. A failed call costs nothing, and a replayed one is charged once.</p>
+        <code>composer require ikidnapmyself/laravel-ai-billing</code>
+        <div class="row">
+          <a class="btn main" href="https://ikidnapmyself.github.io/laravel-ai-billing/">See AI billing</a>
+          <a class="btn" href="https://github.com/ikidnapmyself/laravel-ai-billing">GitHub</a>
+        </div>
+      </div>
+    </div>
+    <p class="together"><a class="btn main" href="together.html">How the three fit together</a></p>
   </div>
 </section>
 
