@@ -3,6 +3,7 @@
 namespace Ikidnapmyself\DoubleEntryLedger\Models;
 
 use Carbon\CarbonImmutable;
+use Ikidnapmyself\DoubleEntryLedger\Database\UtcDateTime;
 use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\AppendOnly;
 use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\LedgerTable;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
@@ -85,7 +86,7 @@ class AuditEntry extends Model
             'seq' => 'integer',
             'hash_version' => 'integer',
             'payload' => 'array',
-            'created_at' => 'immutable_datetime',
+            'created_at' => UtcDateTime::class,
         ];
     }
 }

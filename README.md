@@ -96,12 +96,12 @@ php artisan ledger:verify
 2. locks the ledger's head, which serializes writers on one ledger;
 3. returns the original transaction if the idempotency key exists, or was imported. The same key on another type or ledger, or with another fingerprint, throws `IdempotencyConflict`;
 4. asks the posting for its lines, then locks every account in id order;
-5. checks the lines: at least two, none zero, one ledger, zero per currency, and no account below 0 unless it allows that or the line overdraws it;
+5. checks the lines: at least two, none zero, one ledger, zero per currency, and no account taken below 0, or further below, unless it allows that or the line overdraws it. Raising a negative balance is always allowed;
 6. writes the transaction, its entries, the cached balances and the new head.
 
 A posting can override `ref()` to link a model, `actor()` to record who asked, and `reason()`.
 
-`metadata()` returns an array that is stored on the transaction and hashed with it, so the verifier catches an edit to it. Values are strings, integers, booleans, null or arrays of them. Floats are refused, because databases can write them back in another form.
+`metadata()` returns an array that is stored on the transaction and hashed with it, so the verifier catches an edit to it. Values are strings, integers, booleans, null or arrays of them. Floats are refused, because databases can write them back in another form. So are integer keys in a map: MySQL re-sorts object keys and can hand one back as a list. Use string keys, or a list. Audit payloads follow the same rules.
 
 `fingerprint()` says what the idempotency key was used for, such as a hash of the request. It's stored and hashed. A repeated key with another fingerprint throws `IdempotencyConflict`. Without one, a repeated key returns the original as before. Keep amounts out of the fingerprint when `lines()` computes them under the lock.
 
@@ -197,12 +197,13 @@ sodium_crypto_sign_verify_detached(base64_decode($head['signature']), $message, 
 
 ## Verification
 
-`ledger:verify` and `Verifier::verify()` check, in one database snapshot:
+`ledger:verify` and `Verifier::verify()` check, in one repeatable-read snapshot (called inside your own transaction, they use its isolation level):
 
 - every ledger chain and the audit chain from genesis: gapless sequence numbers, each previous hash, each hash against its contents, and the stored head;
 - each transaction: two or more entries, one ledger, one period, zero per currency;
 - periods follow each other without gaps or overlap;
-- cached balances against the entries, accounts below 0, and each ledger at zero per currency;
+- cached balances against the entries, and each ledger at zero per currency;
+- each ledger replayed in order: no transaction takes an account below 0, or further below, unless the account allows it or its lines overdraw;
 - closed periods: their close record, signature and signing key, balance checkpoints and published heads, and nothing written into them after the close;
 - imported idempotency keys against the digest in their import's hashed metadata.
 

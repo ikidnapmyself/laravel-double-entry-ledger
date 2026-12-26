@@ -98,7 +98,51 @@ it('finds an account driven negative behind the model', function () {
     DB::table('ledger_entries')->where('transaction_id', $transaction->id)->where('account_id', $account->id)->update(['amount' => -100]);
     DB::table('ledger_accounts')->where('id', $account->id)->update(['cached_balance' => -100]);
 
-    expect(app(Verifier::class)->verify())->toContain('Account purchased/'.ownerKey('ann').'/EUR: negative balance -100.');
+    expect(app(Verifier::class)->verify())->toContain('credit seq 1: takes account purchased/'.ownerKey('ann').'/EUR to -100 without an overdraw.');
+});
+
+it('finds an unauthorized overdraft on an account that once overdrew with leave', function () {
+    app(LedgerWriter::class)->post(new FakePosting([
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => -50, 'overdraws' => true],
+        ['code' => 'revenue', 'owner' => 'system', 'amount' => 50],
+    ], 'charge'));
+    postGrant('ann', 60, 'top-up');
+    $spend = postSpend('ann', 5);
+    $wallet = LedgerAccount::query()->where('code', 'wallet')->firstOrFail();
+
+    DB::table('ledger_entries')->where('transaction_id', $spend->id)->update(['amount' => DB::raw('amount * 8')]);
+    DB::table('ledger_accounts')->where('id', $wallet->id)->update(['cached_balance' => -30]);
+
+    expect(app(Verifier::class)->verify())->toContain('credit seq 3: takes account wallet/'.ownerKey('ann').'/EUR to -30 without an overdraw.');
+});
+
+it('verifies rows written under another app timezone', function () {
+    date_default_timezone_set('Europe/Amsterdam');
+
+    try {
+        postGrant('ann', 500, 'a');
+        app(Audit::class)->record('test.event');
+    } finally {
+        date_default_timezone_set('UTC');
+    }
+
+    expect(app(Verifier::class)->verify())->toBe([]);
+
+    date_default_timezone_set('America/New_York');
+
+    try {
+        expect(app(Verifier::class)->verify())->toBe([]);
+    } finally {
+        date_default_timezone_set('UTC');
+    }
+});
+
+it('reads the whole run, the last closed period included, at repeatable read', function () {
+    DB::enableQueryLog();
+    app(Verifier::class)->verifySinceLastClose();
+    $queries = array_column(DB::getQueryLog(), 'query');
+
+    expect(in_array('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ', $queries, true))->toBe(DB::getDriverName() !== 'sqlite');
 });
 
 it('finds a ledger that does not sum to zero in a currency', function () {

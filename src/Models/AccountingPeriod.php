@@ -3,12 +3,14 @@
 namespace Ikidnapmyself\DoubleEntryLedger\Models;
 
 use Carbon\CarbonImmutable;
+use Ikidnapmyself\DoubleEntryLedger\Database\UtcDateTime;
 use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\LedgerTable;
 use Ikidnapmyself\DoubleEntryLedger\Periods\Cadence;
 use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodStatus;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
+use Illuminate\Support\Carbon;
 
 /**
  * @property string $id
@@ -50,6 +52,11 @@ class AccountingPeriod extends Model
         return "Period {$this->starts_on->toDateString()}";
     }
 
+    public function freshTimestamp(): Carbon
+    {
+        return Carbon::now('UTC');
+    }
+
     /**
      * @return array<string, string>
      */
@@ -61,10 +68,10 @@ class AccountingPeriod extends Model
             'cadence' => Cadence::class,
             'status' => PeriodStatus::class,
             'heads' => 'array',
-            'closed_at' => 'immutable_datetime',
-            'anchored_at' => 'immutable_datetime',
-            'created_at' => 'immutable_datetime',
-            'updated_at' => 'immutable_datetime',
+            'closed_at' => UtcDateTime::class,
+            'anchored_at' => UtcDateTime::class,
+            'created_at' => UtcDateTime::class,
+            'updated_at' => UtcDateTime::class,
         ];
     }
 }

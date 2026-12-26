@@ -211,6 +211,35 @@ it('lets a charge overdraw a wallet and the verifier accept it', function () {
         ->and(app(Verifier::class)->verify())->toBe([]);
 });
 
+it('tops up an overdrawn wallet part way', function () {
+    app(LedgerWriter::class)->post(new FakePosting([
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => -50, 'overdraws' => true],
+        ['code' => 'revenue', 'owner' => 'system', 'amount' => 50],
+    ], 'charge'));
+
+    postGrant('ann', 20, 'top-up');
+
+    expect(balanceOf('ann'))->toBe(-30)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('refuses to take an overdrawn wallet further down without an overdraw', function () {
+    app(LedgerWriter::class)->post(new FakePosting([
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => -50, 'overdraws' => true],
+        ['code' => 'revenue', 'owner' => 'system', 'amount' => 50],
+    ], 'charge'));
+
+    postSpend('ann', 1);
+})->throws(InsufficientBalance::class);
+
+it('hashes lines that differ only in their overdraw flag the same in any order', function () {
+    $transaction = new LedgerTransaction(['ledger' => 'credit', 'seq' => 1, 'hash_version' => Chain::VERSION, 'created_at' => now()]);
+    $plain = ['account' => 'a', 'amount' => -5, 'overdraws' => false];
+    $overdraw = ['account' => 'a', 'amount' => -5, 'overdraws' => true];
+
+    expect($transaction->canonical([$plain, $overdraw]))->toBe($transaction->canonical([$overdraw, $plain]));
+});
+
 it('refuses postings into a closed period', function () {
     app(Periods::class)->current()->update(['status' => PeriodStatus::Closed]);
 

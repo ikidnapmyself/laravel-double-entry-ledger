@@ -3,6 +3,7 @@
 namespace Ikidnapmyself\DoubleEntryLedger\Models;
 
 use Carbon\CarbonImmutable;
+use Ikidnapmyself\DoubleEntryLedger\Database\UtcDateTime;
 use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\AppendOnly;
 use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\LedgerTable;
 use Illuminate\Database\Eloquent\Collection;
@@ -89,7 +90,7 @@ class LedgerTransaction extends Model
 
     /**
      * The hashed form: every column except id and the hashes, created_at in UTC to the microsecond, and the
-     * entries sorted by account and amount.
+     * entries sorted by account, amount and overdraw flag.
      *
      * @param  list<array{account: string, amount: int, overdraws: bool}>  $entries
      * @return array<string, mixed>
@@ -100,7 +101,7 @@ class LedgerTransaction extends Model
             throw new LogicException("Unknown hash version {$this->hash_version}.");
         }
 
-        usort($entries, fn (array $a, array $b): int => [$a['account'], $a['amount']] <=> [$b['account'], $b['amount']]);
+        usort($entries, fn (array $a, array $b): int => [$a['account'], $a['amount'], $a['overdraws']] <=> [$b['account'], $b['amount'], $b['overdraws']]);
 
         return [
             'v' => 1,
@@ -143,7 +144,7 @@ class LedgerTransaction extends Model
             'seq' => 'integer',
             'hash_version' => 'integer',
             'metadata' => 'array',
-            'created_at' => 'immutable_datetime',
+            'created_at' => UtcDateTime::class,
         ];
     }
 }
