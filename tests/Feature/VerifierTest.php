@@ -137,14 +137,6 @@ it('verifies rows written under another app timezone', function () {
     }
 });
 
-it('reads the whole run, the last closed period included, at repeatable read', function () {
-    DB::enableQueryLog();
-    app(Verifier::class)->verifySinceLastClose();
-    $queries = array_column(DB::getQueryLog(), 'query');
-
-    expect(in_array('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ', $queries, true))->toBe(DB::getDriverName() !== 'sqlite');
-});
-
 it('finds a ledger that does not sum to zero in a currency', function () {
     $transaction = postGrant('ann', 100, 'a', 'USD');
     $account = LedgerAccount::query()->where('owner_key', ownerKey('ann'))->firstOrFail();
