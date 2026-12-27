@@ -47,6 +47,14 @@ it('refuses integer keys in a map, which MySQL can read back as a list', functio
     postWith('m', ['tiers' => [1 => 'b', 0 => 'a']]);
 })->throws(InvalidArgumentException::class, 'metadata.tiers.1');
 
+it('hashes a map with integer keys and a string key after a database round trip', function () {
+    $metadata = ['tiers' => [1 => 'b', 0 => 'a', 'label' => 'tiers']];
+    $posted = postWith('mixed-keys', $metadata);
+
+    expect($posted->fresh()->metadata)->toEqual($metadata)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
 it('refuses floats in an audit payload', function () {
     app(Audit::class)->record('test.event', payload: ['rate' => 1.5]);
 })->throws(InvalidArgumentException::class, 'payload.rate');

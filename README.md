@@ -101,7 +101,7 @@ php artisan ledger:verify
 
 A posting can override `ref()` to link a model, `actor()` to record who asked, and `reason()`.
 
-`metadata()` returns an array that is stored on the transaction and hashed with it, so the verifier catches an edit to it. Values are strings, integers, booleans, null or arrays of them. Floats are refused, because databases can write them back in another form. So are integer keys in a map: MySQL re-sorts object keys and can hand one back as a list. Use string keys, or a list. Audit payloads follow the same rules.
+`metadata()` returns an array that is stored on the transaction and hashed with it, so the verifier catches an edit to it. Values are strings, integers, booleans, null or arrays of them. Floats are refused, because databases can write them back in another form. Maps with only integer keys are also refused: MySQL re-sorts object keys and can hand one back as a list. Use a string key in the map, or a list. Audit payloads follow the same rules.
 
 `fingerprint()` says what the idempotency key was used for, such as a hash of the request. It's stored and hashed. A repeated key with another fingerprint throws `IdempotencyConflict`. Without one, a repeated key returns the original as before. Keep amounts out of the fingerprint when `lines()` computes them under the lock.
 
