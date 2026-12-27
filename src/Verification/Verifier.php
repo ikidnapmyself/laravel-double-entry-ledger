@@ -37,7 +37,7 @@ final class Verifier
      */
     public function verify(): array
     {
-        return $this->run(null);
+        return $this->run(false);
     }
 
     /**
@@ -48,32 +48,41 @@ final class Verifier
      */
     public function verifySinceLastClose(): array
     {
-        $since = AccountingPeriod::query()->where('status', PeriodStatus::Closed)->orderByDesc('starts_on')->first();
-
-        return $this->run($since);
+        return $this->run(true);
     }
 
     /**
      * @return list<string>
      */
-    private function run(?AccountingPeriod $since): array
+    private function run(bool $sinceLastClose): array
     {
         $connection = LedgerDatabase::connection();
 
-        // One snapshot, so postings that land mid-run can't show up as failures. PostgreSQL reads committed by
-        // default and takes the level only as the first statement of an outermost transaction.
+        // One snapshot, so postings that land mid-run can't show up as failures. MySQL takes the level for the
+        // next transaction, PostgreSQL only as the first statement of an outermost one. Inside a caller's
+        // transaction, the caller's isolation level applies.
         $outermost = $connection->transactionLevel() === 0;
+        $driver = $connection->getDriverName();
 
-        $failures = $connection->transaction(function () use ($connection, $outermost, $since): array {
-            if ($outermost && $connection->getDriverName() === 'pgsql') {
+        if ($outermost && in_array($driver, ['mysql', 'mariadb'], true)) {
+            $connection->statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        }
+
+        $failures = $connection->transaction(function () use ($connection, $outermost, $driver, $sinceLastClose): array {
+            if ($outermost && $driver === 'pgsql') {
                 $connection->statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
             }
+
+            $since = $sinceLastClose
+                ? AccountingPeriod::query()->where('status', PeriodStatus::Closed)->orderByDesc('starts_on')->first()
+                : null;
 
             return [
                 ...$this->periods(),
                 ...$this->ledgerChains($since),
                 ...$this->auditChain($since),
                 ...$this->balances($since),
+                ...$this->overdrafts($since),
                 ...$this->closedPeriods(),
                 ...$this->checkpoints($since),
                 ...$this->importedKeys(),
@@ -298,9 +307,8 @@ final class Verifier
     }
 
     /**
-     * Cached balances match the entries, an account goes below 0 only if it may or a line overdrew it, and each
-     * ledger sums to zero in every currency. Since a closed period, an account's entries are its checkpoint plus
-     * the entries after it.
+     * Cached balances match the entries, and each ledger sums to zero in every currency. Since a closed period,
+     * an account's entries are its checkpoint plus the entries after it.
      *
      * @return list<string>
      */
@@ -315,7 +323,6 @@ final class Verifier
             }
         }
 
-        $overdrawn = LedgerEntry::query()->where('overdraws', true)->distinct()->pluck('account_id')->flip();
         $sums = [];
 
         foreach (LedgerAccount::query()->lazyById() as $account) {
@@ -324,10 +331,6 @@ final class Verifier
 
             if ($total !== $account->cached_balance) {
                 $failures[] = "Account {$name}: cached {$account->cached_balance}, entries {$total}.";
-            }
-
-            if ($total < 0 && ! $account->allows_negative && ! $overdrawn->has($account->id)) {
-                $failures[] = "Account {$name}: negative balance {$total}.";
             }
 
             $sums[$account->ledger][$account->currency] = ($sums[$account->ledger][$account->currency] ?? 0) + $total;
@@ -342,6 +345,84 @@ final class Verifier
         }
 
         return $failures;
+    }
+
+    /**
+     * Replays each ledger in seq order. A transaction may take an account below 0, or further below, only if the
+     * account allows it or every line on it overdraws. Raising a negative balance is always allowed.
+     * Since a closed period, an account starts at its checkpoint.
+     *
+     * @return list<string>
+     */
+    private function overdrafts(?AccountingPeriod $since): array
+    {
+        $entries = (new LedgerEntry)->getTable();
+        $transactions = (new LedgerTransaction)->getTable();
+        $after = $since?->starts_on->toDateString();
+        $allowsNegative = LedgerAccount::query()->pluck('allows_negative', 'id')->map(fn (mixed $allows): bool => (bool) $allows);
+        $balances = $since === null ? [] : BalanceCheckpoint::query()->where('period_id', $since->id)->pluck('balance', 'account_id')->map(fn (mixed $balance): int => (int) $balance)->all();
+        $failures = [];
+
+        $rows = LedgerEntry::query()
+            ->toBase()
+            ->join($transactions, "{$transactions}.id", '=', "{$entries}.transaction_id")
+            ->when($after !== null, fn ($query) => $query->whereIn("{$entries}.period_id", AccountingPeriod::query()->where('starts_on', '>', $after)->select('id')))
+            ->orderBy("{$transactions}.ledger")
+            ->orderBy("{$transactions}.seq")
+            ->select("{$entries}.account_id", "{$entries}.amount", "{$entries}.overdraws", "{$transactions}.ledger", "{$transactions}.seq")
+            ->cursor();
+
+        $current = null;
+        $deltas = [];
+        $plain = [];
+
+        foreach ($rows as $row) {
+            $key = "{$row->ledger} seq {$row->seq}";
+
+            if ($current !== null && $key !== $current) {
+                $this->settle($current, $deltas, $plain, $allowsNegative->all(), $balances, $failures);
+                $deltas = [];
+                $plain = [];
+            }
+
+            $current = $key;
+            $deltas[$row->account_id] = ($deltas[$row->account_id] ?? 0) + (int) $row->amount;
+
+            if (! (bool) $row->overdraws) {
+                $plain[$row->account_id] = true;
+            }
+        }
+
+        if ($current !== null) {
+            $this->settle($current, $deltas, $plain, $allowsNegative->all(), $balances, $failures);
+        }
+
+        return $failures;
+    }
+
+    /**
+     * @param  array<string, int>  $deltas
+     * @param  array<string, true>  $plain
+     * @param  array<string, bool>  $allowsNegative
+     * @param  array<string, int>  $balances
+     * @param  list<string>  $failures
+     */
+    private function settle(string $transaction, array $deltas, array $plain, array $allowsNegative, array &$balances, array &$failures): void
+    {
+        foreach ($deltas as $account => $delta) {
+            $balance = $balances[$account] = ($balances[$account] ?? 0) + $delta;
+
+            if ($delta < 0 && $balance < 0 && isset($plain[$account]) && ! ($allowsNegative[$account] ?? false)) {
+                $failures[] = "{$transaction}: takes account {$this->accountName((string) $account)} to {$balance} without an overdraw.";
+            }
+        }
+    }
+
+    private function accountName(string $id): string
+    {
+        $account = LedgerAccount::query()->find($id);
+
+        return $account === null ? $id : "{$account->code}/{$account->owner_key}/{$account->currency}";
     }
 
     /**

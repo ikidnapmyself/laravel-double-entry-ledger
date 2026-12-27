@@ -29,7 +29,7 @@ it('writes a balanced posting as the next link of the chain', function () {
 
     expect($first->seq)->toBe(1)
         ->and($first->prev_hash)->toBe(Chain::GENESIS)
-        ->and($first->hash_version)->toBe(Chain::VERSION)
+        ->and($first->hash_version)->toBe(Chain::TRANSACTION_VERSION)
         ->and($second->seq)->toBe(2)
         ->and($second->prev_hash)->toBe($first->hash)
         ->and(LedgerHead::query()->findOrFail('credit')->hash)->toBe($second->hash)
@@ -208,6 +208,80 @@ it('lets a charge overdraw a wallet and the verifier accept it', function () {
     ], 'charge'));
 
     expect(balanceOf('ann'))->toBe(-15)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('tops up an overdrawn wallet part way', function () {
+    app(LedgerWriter::class)->post(new FakePosting([
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => -50, 'overdraws' => true],
+        ['code' => 'revenue', 'owner' => 'system', 'amount' => 50],
+    ], 'charge'));
+
+    postGrant('ann', 20, 'top-up');
+
+    expect(balanceOf('ann'))->toBe(-30)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('refuses to take an overdrawn wallet further down without an overdraw', function () {
+    app(LedgerWriter::class)->post(new FakePosting([
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => -50, 'overdraws' => true],
+        ['code' => 'revenue', 'owner' => 'system', 'amount' => 50],
+    ], 'charge'));
+
+    postSpend('ann', 1);
+})->throws(InsufficientBalance::class);
+
+it('hashes lines that differ only in their overdraw flag the same in any order', function () {
+    $transaction = new LedgerTransaction(['ledger' => 'credit', 'seq' => 1, 'hash_version' => Chain::TRANSACTION_VERSION, 'created_at' => now()]);
+    $plain = ['account' => 'a', 'amount' => -5, 'overdraws' => false];
+    $overdraw = ['account' => 'a', 'amount' => -5, 'overdraws' => true];
+
+    expect($transaction->canonical([$plain, $overdraw]))->toBe($transaction->canonical([$overdraw, $plain]))
+        ->and($transaction->canonical([$plain, $overdraw])['v'])->toBe(2);
+});
+
+it('preserves the version-1 hash of equal lines in their original order', function () {
+    $transaction = new LedgerTransaction([
+        'ledger' => 'credit',
+        'seq' => 1,
+        'hash_version' => 1,
+        'type' => 'grant',
+        'idempotency_key' => 'legacy',
+        'period_id' => 'period',
+        'created_at' => '2026-01-01 00:00:00.000000',
+    ]);
+    $overdraw = ['account' => 'a', 'amount' => 5, 'overdraws' => true];
+    $plain = ['account' => 'a', 'amount' => 5, 'overdraws' => false];
+    $other = ['account' => 'b', 'amount' => -10, 'overdraws' => false];
+    $canonical = $transaction->canonical([$other, $overdraw, $plain]);
+
+    expect($canonical['entries'])->toBe([$overdraw, $plain, $other])
+        ->and($canonical['v'])->toBe(1)
+        ->and(Chain::hash(Chain::GENESIS, $canonical))->toBe('c8cf08f886a7675c7ace2a18568dae572776466b5d9c51d4bc7e0edccfcb2739');
+});
+
+it('verifies a version-1 transaction followed by a version-2 transaction', function () {
+    $posted = app(LedgerWriter::class)->post(new FakePosting([
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => 5, 'overdraws' => true],
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => 5],
+        ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -10],
+    ], 'legacy'));
+    $legacy = LedgerTransaction::query()->with('entries')->findOrFail($posted->id);
+    $entries = $legacy->canonicalEntries();
+    usort($entries, fn (array $a, array $b): int => [$a['account'], $a['amount']] <=> [$b['account'], $b['amount']]);
+    $canonical = $legacy->canonical($entries);
+    $canonical['v'] = 1;
+    $canonical['entries'] = $entries;
+    $hash = Chain::hash($legacy->prev_hash, $canonical);
+
+    DB::table('ledger_transactions')->where('id', $legacy->id)->update(['hash_version' => 1, 'hash' => $hash]);
+    DB::table('ledger_heads')->where('chain', 'credit')->update(['hash' => $hash]);
+
+    $next = postGrant('ann', 5, 'new');
+
+    expect($next->hash_version)->toBe(2)
+        ->and($next->prev_hash)->toBe($hash)
         ->and(app(Verifier::class)->verify())->toBe([]);
 });
 

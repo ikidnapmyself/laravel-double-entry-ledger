@@ -9,10 +9,11 @@ final class Chain
     public const AUDIT = 'audit';
 
     /**
-     * The canonical form new rows are hashed with. A change to the form gets a new version for new rows and
-     * never rewrites old ones.
+     * The canonical form new audit rows are hashed with.
      */
     public const VERSION = 1;
+
+    public const TRANSACTION_VERSION = 2;
 
     /**
      * @param  array<string, mixed>  $canonical

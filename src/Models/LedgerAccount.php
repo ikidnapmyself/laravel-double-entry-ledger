@@ -3,11 +3,14 @@
 namespace Ikidnapmyself\DoubleEntryLedger\Models;
 
 use Carbon\CarbonImmutable;
+use Ikidnapmyself\DoubleEntryLedger\Database\UtcDateTime;
 use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\LedgerTable;
+use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\NormalizesTimestamps;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
+use Illuminate\Support\Carbon;
 
 /**
  * @property string $id
@@ -25,7 +28,7 @@ use Illuminate\Database\Eloquent\Relations\MorphTo;
  */
 class LedgerAccount extends Model
 {
-    use HasUuids, LedgerTable;
+    use HasUuids, LedgerTable, NormalizesTimestamps;
 
     public const SYSTEM = 'system';
 
@@ -51,6 +54,11 @@ class LedgerAccount extends Model
         return $this->hasMany(LedgerEntry::class, 'account_id');
     }
 
+    public function freshTimestamp(): Carbon
+    {
+        return Carbon::now('UTC');
+    }
+
     /**
      * @return array<string, string>
      */
@@ -59,8 +67,8 @@ class LedgerAccount extends Model
         return [
             'allows_negative' => 'boolean',
             'cached_balance' => 'integer',
-            'created_at' => 'immutable_datetime',
-            'updated_at' => 'immutable_datetime',
+            'created_at' => UtcDateTime::class,
+            'updated_at' => UtcDateTime::class,
         ];
     }
 }

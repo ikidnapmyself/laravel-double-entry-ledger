@@ -60,3 +60,18 @@ it('dispatches after the ledger connection commits', function () {
 
     Event::assertDispatchedTimes(TransactionPosted::class, 1);
 });
+
+it('verifies at repeatable read, reading the last closed period in the same snapshot', function () {
+    $ledger = DB::connection('ledger');
+    $ledger->enableQueryLog();
+    app(Verifier::class)->verifySinceLastClose();
+    $queries = array_column($ledger->getQueryLog(), 'query');
+    $isolation = array_search('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ', $queries, true);
+    $since = array_key_first(array_filter($queries, fn (string $query): bool => str_contains($query, 'order by') && str_contains($query, 'starts_on') && str_contains($query, 'desc')));
+
+    if ($ledger->getDriverName() === 'sqlite') {
+        expect($isolation)->toBeFalse();
+    } else {
+        expect($isolation)->toBeInt()->and($since)->toBeGreaterThan($isolation);
+    }
+});

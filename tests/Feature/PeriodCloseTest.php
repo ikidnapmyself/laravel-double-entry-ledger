@@ -8,6 +8,8 @@ use Ikidnapmyself\DoubleEntryLedger\Models\BalanceCheckpoint;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
 use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodClose;
 use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodStatus;
+use Ikidnapmyself\DoubleEntryLedger\Postings\LedgerWriter;
+use Ikidnapmyself\DoubleEntryLedger\Tests\Support\FakePosting;
 use Ikidnapmyself\DoubleEntryLedger\Verification\Verifier;
 use Illuminate\Support\Facades\DB;
 
@@ -60,6 +62,33 @@ it('records who closed the period', function () {
 
     expect($period->closedBy->is(actor('admin')))->toBeTrue()
         ->and(AuditEntry::query()->where('action', 'period.closed')->sole()->actor_id)->toBe((string) actor('admin')->id);
+});
+
+it('closes and verifies a period with numeric ledger names', function () {
+    config(['ledger.ledgers' => ['0' => [], '1' => [], '2026' => [], 'credit' => []]]);
+    $this->travelTo(now()->setDate(2026, 9, 15));
+
+    $transactions = [];
+    foreach (['0', '1', '2026', 'credit'] as $ledger) {
+        $transactions[$ledger] = app(LedgerWriter::class)->post(new FakePosting([
+            ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -100],
+            ['code' => 'wallet', 'owner' => 'ann', 'amount' => 100],
+        ], "numeric:{$ledger}", ledger: $ledger));
+    }
+
+    $this->travelTo(now()->setDate(2026, 10, 7));
+    $this->artisan('ledger:close-period')->assertSuccessful();
+
+    $period = period('2026-09-01');
+    $closeRecord = AuditEntry::query()->where('action', 'period.closed')->sole();
+
+    expect($period->status)->toBe(PeriodStatus::Closed);
+    foreach ($transactions as $ledger => $transaction) {
+        expect($period->heads[$ledger])->toEqual(['seq' => 1, 'hash' => $transaction->hash])
+            ->and($closeRecord->payload['heads'][$ledger])->toEqual($period->heads[$ledger]);
+    }
+    expect(app(Verifier::class)->verify())->toBe([])
+        ->and(app(Verifier::class)->verifySinceLastClose())->toBe([]);
 });
 
 it('closes on the first day after the grace days', function () {

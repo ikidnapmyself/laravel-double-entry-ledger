@@ -8,6 +8,7 @@ use Ikidnapmyself\DoubleEntryLedger\Chain\Ledgers;
 use Ikidnapmyself\DoubleEntryLedger\Database\LedgerDatabase;
 use Ikidnapmyself\DoubleEntryLedger\Models\AuditEntry;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
+use Ikidnapmyself\DoubleEntryLedger\Postings\Metadata;
 use Illuminate\Database\Eloquent\Model;
 
 /**
@@ -22,6 +23,8 @@ final class Audit
      */
     public function record(string $action, ?Model $subject = null, ?string $reason = null, ?Model $actor = null, array $payload = []): AuditEntry
     {
+        Metadata::assertValid($payload, 'payload');
+
         return LedgerDatabase::connection()->transaction(function () use ($action, $subject, $reason, $actor, $payload): AuditEntry {
             $this->ledgers->ensureHead(Chain::AUDIT);
             $head = LedgerHead::query()->lockForUpdate()->findOrFail(Chain::AUDIT);

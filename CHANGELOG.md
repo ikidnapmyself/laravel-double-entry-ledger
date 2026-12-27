@@ -18,6 +18,7 @@ First release, extracted from the ledger of an existing Laravel app.
 - A `TransactionPosted` event after the outermost commit.
 - Key rotation: each closed period stores its signing key ID, and earlier public keys stay trusted.
 - `Balances` for an account's balance and paginated history, without creating the account.
+- Timestamps are stored and read as UTC whatever the app timezone is, so hashes verify on any worker.
 - Imports of opening balances and the idempotency keys an earlier system used.
 - A configurable connection and table prefix.
 - A pluggable exchange-rate source.

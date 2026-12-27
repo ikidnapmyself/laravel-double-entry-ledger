@@ -1,5 +1,6 @@
 <?php
 
+use Ikidnapmyself\DoubleEntryLedger\Audit\Audit;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Chain;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\IdempotencyConflict;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
@@ -41,6 +42,22 @@ it('finds metadata edited behind the model', function () {
 it('refuses floats in metadata', function () {
     postWith('m', ['rate' => 1.5]);
 })->throws(InvalidArgumentException::class, 'metadata.rate');
+
+it('refuses integer keys in a map, which MySQL can read back as a list', function () {
+    postWith('m', ['tiers' => [1 => 'b', 0 => 'a']]);
+})->throws(InvalidArgumentException::class, 'metadata.tiers.1');
+
+it('hashes a map with integer keys and a string key after a database round trip', function () {
+    $metadata = ['tiers' => [1 => 'b', 0 => 'a', 'label' => 'tiers']];
+    $posted = postWith('mixed-keys', $metadata);
+
+    expect($posted->fresh()->metadata)->toEqual($metadata)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('refuses floats in an audit payload', function () {
+    app(Audit::class)->record('test.event', payload: ['rate' => 1.5]);
+})->throws(InvalidArgumentException::class, 'payload.rate');
 
 it('returns the original for a repeated key with the same fingerprint', function () {
     $first = postWith('k', fingerprint: 'request-1');
