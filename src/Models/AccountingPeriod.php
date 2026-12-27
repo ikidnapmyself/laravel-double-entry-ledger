@@ -5,6 +5,7 @@ namespace Ikidnapmyself\DoubleEntryLedger\Models;
 use Carbon\CarbonImmutable;
 use Ikidnapmyself\DoubleEntryLedger\Database\UtcDateTime;
 use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\LedgerTable;
+use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\NormalizesTimestamps;
 use Ikidnapmyself\DoubleEntryLedger\Periods\Cadence;
 use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodStatus;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
@@ -31,7 +32,7 @@ use Illuminate\Support\Carbon;
  */
 class AccountingPeriod extends Model
 {
-    use HasUuids, LedgerTable;
+    use HasUuids, LedgerTable, NormalizesTimestamps;
 
     protected const LEDGER_TABLE = 'periods';
 

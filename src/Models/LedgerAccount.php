@@ -5,6 +5,7 @@ namespace Ikidnapmyself\DoubleEntryLedger\Models;
 use Carbon\CarbonImmutable;
 use Ikidnapmyself\DoubleEntryLedger\Database\UtcDateTime;
 use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\LedgerTable;
+use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\NormalizesTimestamps;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -27,7 +28,7 @@ use Illuminate\Support\Carbon;
  */
 class LedgerAccount extends Model
 {
-    use HasUuids, LedgerTable;
+    use HasUuids, LedgerTable, NormalizesTimestamps;
 
     public const SYSTEM = 'system';
 
