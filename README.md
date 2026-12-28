@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/ikidnapmyself/laravel-double-entry-ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/ikidnapmyself/laravel-double-entry-ledger/actions/workflows/ci.yml)
 
+**[See it work on the website →](https://ikidnapmyself.github.io/laravel-double-entry-ledger/)** Watch one month of postings, or edit an old entry in the browser and see the verifier catch it.
+
 A double-entry ledger for Laravel. Every posting balances to zero in each currency, every ledger is a hash chain, corrections are reversals, and a verifier recomputes everything from the first entry. Periods can close on a cadence you pick, and each close can sign its chain heads with Ed25519 and anchor them outside the database.
 
 - **Double entry.** A posting has two or more lines that sum to zero per currency. Amounts are signed integers in the currency's minor unit.
