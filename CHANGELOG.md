@@ -15,7 +15,7 @@ First release, extracted from the ledger of an existing Laravel app.
 - Period close with balance checkpoints, chain heads, Ed25519 signatures and a disk anchor.
 - A verifier for chains, balances, periods, checkpoints, signatures and published heads, in full or from the last close.
 - Metadata and an optional idempotency fingerprint on every posting, both hashed.
-- A hash version on every transaction, so a later change of layout leaves older rows verifiable. This release writes version 2. Version 1 was used before the first release.
+- A hash version on every transaction, so a later change of layout leaves older rows verifiable. This release writes version 1.
 - A `TransactionPosted` event after the outermost commit.
 - Key rotation: each closed period stores its signing key ID, and earlier public keys stay trusted.
 - `Balances` for an account's balance and paginated history, without creating the account.

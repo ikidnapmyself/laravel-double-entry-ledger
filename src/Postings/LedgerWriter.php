@@ -87,7 +87,7 @@ final class LedgerWriter
             $transaction = new LedgerTransaction([
                 'ledger' => $ledger,
                 'seq' => $head->seq + 1,
-                'hash_version' => Chain::TRANSACTION_VERSION,
+                'hash_version' => Chain::VERSION,
                 'type' => $posting->type(),
                 'idempotency_key' => $posting->idempotencyKey(),
                 'period_id' => $period->id,

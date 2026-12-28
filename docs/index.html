@@ -569,7 +569,7 @@ function account(code, owner, cur, neg) {
 function canonical(t) {
   const entries = t.lines.map(l => ({account: l.acc, amount: l.amount, overdraws: false}))
     .sort((a, b) => a.account < b.account ? -1 : a.account > b.account ? 1 : a.amount - b.amount);
-  return {v: 2, ledger: 'general', seq: t.seq, type: t.type, idempotency_key: t.key, period_id: t.period, ref_type: null, ref_id: null, reverses_id: t.reverses, reason: t.reason, actor_type: null, actor_id: null, metadata: null, fingerprint: null, created_at: t.at, entries};
+  return {v: 1, ledger: 'general', seq: t.seq, type: t.type, idempotency_key: t.key, period_id: t.period, ref_type: null, ref_id: null, reverses_id: t.reverses, reason: t.reason, actor_type: null, actor_id: null, metadata: null, fingerprint: null, created_at: t.at, entries};
 }
 
 const refuse = (title, text) => ({bad: true, title, text});

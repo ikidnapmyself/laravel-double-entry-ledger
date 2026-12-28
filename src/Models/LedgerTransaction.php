@@ -90,22 +90,18 @@ class LedgerTransaction extends Model
 
     /**
      * The hashed form: every column except id and the hashes, created_at in UTC to the microsecond, and the
-     * entries sorted by account and amount, with the overdraw flag as a tie-breaker in version 2.
+     * entries sorted by account, amount and overdraw flag.
      *
      * @param  list<array{account: string, amount: int, overdraws: bool}>  $entries
      * @return array<string, mixed>
      */
     public function canonical(array $entries): array
     {
-        if (! in_array($this->hash_version, [1, 2], true)) {
+        if ($this->hash_version !== 1) {
             throw new LogicException("Unknown hash version {$this->hash_version}.");
         }
 
-        if ($this->hash_version === 1) {
-            usort($entries, fn (array $a, array $b): int => [$a['account'], $a['amount']] <=> [$b['account'], $b['amount']]);
-        } else {
-            usort($entries, fn (array $a, array $b): int => [$a['account'], $a['amount'], $a['overdraws']] <=> [$b['account'], $b['amount'], $b['overdraws']]);
-        }
+        usort($entries, fn (array $a, array $b): int => [$a['account'], $a['amount'], $a['overdraws']] <=> [$b['account'], $b['amount'], $b['overdraws']]);
 
         return [
             'v' => $this->hash_version,

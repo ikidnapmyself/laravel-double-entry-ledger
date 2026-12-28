@@ -217,9 +217,9 @@ Failures come back as a list of sentences, are logged as critical, and are writt
 
 Rows are permanent, so each transaction stores the version of the layout it was hashed with in `hash_version`. If the layout changes in a later release, new transactions get the next version and the verifier still checks older ones with theirs. The version belongs to the package: every app on one release writes the same one.
 
-New transactions are written as version 2. Version 1 was used before the first release, and no release writes it. The two differ only in how entries are sorted: version 1 by account and amount, version 2 by account, amount and `overdraws`, so two entries that differ only in that flag always hash in the same order. The audit log has its own version, which is 1.
+This release writes version 1 for transactions and for the audit log. Entries are sorted by account, amount and `overdraws`, so two entries that differ only in that flag always hash in the same order.
 
-To recompute a version 2 hash outside PHP, take the SHA-256 of `prev_hash` followed by this object as JSON, with keys sorted at every depth, no whitespace, and slashes and Unicode unescaped:
+To recompute a version 1 hash outside PHP, take the SHA-256 of `prev_hash` followed by this object as JSON, with keys sorted at every depth, no whitespace, and slashes and Unicode unescaped:
 
 - `v`, `ledger`, `seq`, `type`, `idempotency_key`, `period_id`, `ref_type`, `ref_id`, `reverses_id`, `reason`, `actor_type`, `actor_id`, `metadata` and `fingerprint`, with `null` for an empty column. `v` is `hash_version`;
 - `created_at` in UTC to the microsecond, such as `2026-12-28T17:45:13.000000`;
