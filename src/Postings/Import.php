@@ -15,7 +15,7 @@ use Ikidnapmyself\DoubleEntryLedger\Chain\Chain;
  */
 final class Import extends Posting
 {
-    public const TYPE = 'import';
+    public const TYPE = 'opening_balance';
 
     /**
      * @param  Closure(Accounts): list<Line>  $lines

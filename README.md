@@ -251,7 +251,7 @@ app(Importer::class)->import('general', 'import:2026-12', fn (Accounts $accounts
 ], reason: 'moved from the old billing tables');
 ```
 
-The import is one posting of type `import`, balanced like any other. Its hashed metadata holds the count and a SHA-256 digest of the used keys, so the verifier catches a key added, removed or changed later. Running the same import again returns it. A used key that's already posted or imported throws `IdempotencyConflict`, and nothing is written.
+The import is one posting of type `opening_balance`, balanced like any other. Its hashed metadata holds the count and a SHA-256 digest of the used keys, so the verifier catches a key added, removed or changed later. Running the same import again returns it. A used key that's already posted or imported throws `IdempotencyConflict`, and nothing is written.
 
 ## Database
 

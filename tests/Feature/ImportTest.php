@@ -7,7 +7,6 @@ use Ikidnapmyself\DoubleEntryLedger\Exceptions\IdempotencyConflict;
 use Ikidnapmyself\DoubleEntryLedger\Models\AuditEntry;
 use Ikidnapmyself\DoubleEntryLedger\Models\ImportedKey;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
-use Ikidnapmyself\DoubleEntryLedger\Postings\Import;
 use Ikidnapmyself\DoubleEntryLedger\Postings\Importer;
 use Ikidnapmyself\DoubleEntryLedger\Postings\LedgerWriter;
 use Ikidnapmyself\DoubleEntryLedger\Tests\Support\FakePosting;
@@ -27,7 +26,7 @@ it('posts opening balances and records the used keys', function () {
     $import = importOpening([['key' => 'grant:ann', 'type' => 'grant'], ['key' => 'grant:bob', 'type' => 'grant', 'fingerprint' => 'old-1']]);
     $balances = app(Balances::class);
 
-    expect($import->type)->toBe(Import::TYPE)
+    expect($import->type)->toBe('opening_balance')
         ->and($import->metadata['imported_keys']['count'])->toBe(2)
         ->and($balances->balance('credit', 'wallet', 'EUR', actor('ann')))->toBe(500)
         ->and($balances->balance('credit', 'opening', 'EUR'))->toBe(-750)
