@@ -2,7 +2,7 @@
 
 All notable changes to this package are listed here. It follows [Semantic Versioning](https://semver.org).
 
-## 0.1.0 - 2026-12-27
+## 0.1.0 - 2026-12-28
 
 First release, extracted from the ledger of an existing Laravel app.
 
