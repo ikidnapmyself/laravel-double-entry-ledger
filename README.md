@@ -265,6 +265,8 @@ app(Importer::class)->import('general', 'import:2026-12', fn (Accounts $accounts
 
 The import is one posting of type `opening_balance`, balanced like any other. Its hashed metadata holds the count and a SHA-256 digest of the used keys, so the verifier catches a key added, removed or changed later. Running the same import again returns it. A used key that's already posted or imported throws `IdempotencyConflict`, and nothing is written.
 
+If your postings set a `fingerprint()`, import each used key with the fingerprint its posting would have. A key imported without one throws `IdempotencyConflict` when a posting with a fingerprint repeats it.
+
 ## Database
 
 The ledger uses the default connection and tables named `ledger_*`. Before migrating, you can move it:
