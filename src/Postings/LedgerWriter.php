@@ -62,8 +62,8 @@ final class LedgerWriter
         return $connection->transaction(function () use ($posting, $ledger, $metadata, $fingerprint, $connection): LedgerTransaction {
             // The period comes before the head, so a caller that posts to several ledgers can't deadlock with a
             // writer that opens the next period.
-            $started = CarbonImmutable::now('UTC');
-            $period = $this->periods->current($started);
+            $now = CarbonImmutable::now('UTC');
+            $period = $this->periods->holding($now);
             $this->ledgers->ensureHead($ledger);
 
             // Locking the head before the accounts serializes writers per ledger, so account locks can't deadlock.
@@ -85,17 +85,16 @@ final class LedgerWriter
                 return $imported->transaction;
             }
 
-            // Read again under the head lock, so seq order is time order and no writer lands in a period behind the chain.
+            // Never behind the last transaction, so seq order is time and period order. Its period exists, so this
+            // creates none: that would lock the period before it, which writers waiting for this head hold.
             $last = LedgerTransaction::query()->where('ledger', $ledger)->where('seq', $head->seq)->sharedLock()->first();
-            $now = CarbonImmutable::now('UTC');
 
-            if ($last !== null && $last->created_at->gt($now)) {
-                $now = $last->created_at->utc();
+            if ($last !== null) {
+                $now = $now->max($last->created_at->utc());
+                $period = $this->later($period, $last->period_id);
             }
 
-            if ($now->toDateString() !== $started->toDateString() || ($last !== null && $last->period_id !== $period->id)) {
-                $period = $this->periods->current($last === null ? $now : $now->max($this->startOf($last->period_id)));
-            }
+            Periods::assertOpen($period);
 
             $lines = $this->lockAccounts($posting->lines(new Accounts($ledger)));
 
@@ -144,9 +143,15 @@ final class LedgerWriter
         }, self::ATTEMPTS);
     }
 
-    private function startOf(string $periodId): CarbonImmutable
+    private function later(AccountingPeriod $period, string $lastPeriodId): AccountingPeriod
     {
-        return CarbonImmutable::parse(AccountingPeriod::query()->sharedLock()->findOrFail($periodId)->starts_on->toDateString(), 'UTC');
+        if ($period->id === $lastPeriodId) {
+            return $period;
+        }
+
+        $last = AccountingPeriod::query()->sharedLock()->findOrFail($lastPeriodId);
+
+        return $last->starts_on->gt($period->starts_on) ? $last : $period;
     }
 
     /**

@@ -97,7 +97,7 @@ php artisan ledger:verify
 1. finds or opens the current period, with a shared lock;
 2. locks the ledger's head, which serializes writers on one ledger;
 3. returns the original transaction if the idempotency key exists, or was imported. The same key on another type or ledger, or with another fingerprint, throws `IdempotencyConflict`;
-4. takes the time, never earlier than the ledger's last transaction, and moves to that day's period if it changed, never to one before the last transaction's;
+4. moves the time and period up to the last transaction's if they're behind it, and throws `ClosedPeriod` if the period is closed;
 5. asks the posting for its lines, then locks every account in id order;
 6. checks the lines: at least two, none zero, one ledger, zero per currency, and no account taken below 0, or further below, unless it allows that or the line overdraws it. Raising a negative balance is always allowed;
 7. writes the transaction, its entries, the cached balances and the new head.

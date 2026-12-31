@@ -2,6 +2,7 @@
 
 use Ikidnapmyself\DoubleEntryLedger\Database\LedgerDatabase;
 use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
@@ -18,15 +19,14 @@ return new class extends Migration
 
     public function up(): void
     {
-        $collation = match (LedgerDatabase::connection()->getDriverName()) {
-            'mysql' => 'utf8mb4_0900_bin',
-            'mariadb' => 'utf8mb4_nopad_bin',
-            default => null,
-        };
+        $connection = LedgerDatabase::connection();
 
-        if ($collation === null) {
+        if (! $connection instanceof MySqlConnection) {
             return;
         }
+
+        // Laravel's mysql driver also connects to MariaDB, so ask the server.
+        $collation = $connection->isMaria() ? 'utf8mb4_nopad_bin' : 'utf8mb4_0900_bin';
 
         $columns = [
             'heads' => ['chain' => 64],

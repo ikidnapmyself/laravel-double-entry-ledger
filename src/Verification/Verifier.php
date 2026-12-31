@@ -529,18 +529,16 @@ final class Verifier
                 ->pluck('total', 'account_id');
             $checkpoints = BalanceCheckpoint::query()->where('period_id', $period->id)->pluck('balance', 'account_id');
 
-            foreach (LedgerAccount::query()->lazyById(1000) as $account) {
-                if (! $totals->has($account->id) && ! $checkpoints->has($account->id)) {
-                    continue;
-                }
+            foreach ($totals->keys()->merge($checkpoints->keys())->unique()->chunk(1000) as $ids) {
+                foreach (LedgerAccount::query()->whereIn('id', $ids->all())->get() as $account) {
+                    $name = "{$account->code}/{$account->owner_key}/{$account->currency}";
+                    $total = (int) ($totals[$account->id] ?? 0);
 
-                $name = "{$account->code}/{$account->owner_key}/{$account->currency}";
-                $total = (int) ($totals[$account->id] ?? 0);
-
-                if (! $checkpoints->has($account->id)) {
-                    $failures[] = "{$label}: missing checkpoint for account {$name}.";
-                } elseif ((int) $checkpoints[$account->id] !== $total) {
-                    $failures[] = "{$label}: checkpoint for account {$name} is {$checkpoints[$account->id]}, entries {$total}.";
+                    if (! $checkpoints->has($account->id)) {
+                        $failures[] = "{$label}: missing checkpoint for account {$name}.";
+                    } elseif ((int) $checkpoints[$account->id] !== $total) {
+                        $failures[] = "{$label}: checkpoint for account {$name} is {$checkpoints[$account->id]}, entries {$total}.";
+                    }
                 }
             }
         }

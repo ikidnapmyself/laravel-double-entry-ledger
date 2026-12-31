@@ -8,6 +8,7 @@ use Ikidnapmyself\DoubleEntryLedger\Exceptions\IdempotencyConflict;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\InsufficientBalance;
 use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
 use Ikidnapmyself\DoubleEntryLedger\Models\ImportedKey;
+use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
 use Ikidnapmyself\DoubleEntryLedger\Postings\Importer;
 use Ikidnapmyself\DoubleEntryLedger\Postings\LedgerWriter;
@@ -137,6 +138,33 @@ it('keeps the chain in period order when postings race at a boundary', function 
         usleep(300_000);
         test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59.99', 'UTC'));
         postGrant('ann', 5, 'january');
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe(3)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when writers wait for the head across a period boundary', function () {
+    actor('ann');
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'seed');
+    $midnight = microtime(true) + 0.6;
+
+    inParallel(3, function (int $worker) use ($midnight) {
+        if ($worker === 0) {
+            DB::transaction(function () {
+                LedgerHead::query()->lockForUpdate()->findOrFail('credit');
+                usleep(900_000);
+            });
+
+            return;
+        }
+
+        usleep(200_000);
+        CarbonImmutable::setTestNow(fn (): CarbonImmutable => CarbonImmutable::parse(microtime(true) < $midnight ? '2026-01-31 23:59:59' : '2026-02-01 00:00:01', 'UTC'));
+
+        // Inside a caller's transaction a deadlock isn't retried, so it would fail this worker.
+        DB::transaction(fn () => postGrant('ann', 5, "grant:{$worker}"));
     });
 
     expect(LedgerTransaction::query()->count())->toBe(3)
