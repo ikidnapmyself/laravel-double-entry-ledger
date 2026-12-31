@@ -21,6 +21,14 @@ class LedgerClosePeriod extends Command
 
     public function handle(PeriodClose $close, Periods $periods, Anchoring $anchoring): int
     {
+        $closed = $this->close($close, $periods);
+        $anchored = $this->anchor($anchoring);
+
+        return $closed && $anchored ? self::SUCCESS : self::FAILURE;
+    }
+
+    private function close(PeriodClose $close, Periods $periods): bool
+    {
         $cutoff = CarbonImmutable::now('UTC')->subDays($periods->graceDays())->toDateString();
 
         $due = AccountingPeriod::query()
@@ -36,7 +44,7 @@ class LedgerClosePeriod extends Command
             } catch (VerificationFailed $failure) {
                 $this->error($failure->getMessage());
 
-                return self::FAILURE;
+                return false;
             } catch (LogicException $exception) {
                 if ($period->fresh()?->status === PeriodStatus::Open) {
                     throw $exception;
@@ -48,6 +56,11 @@ class LedgerClosePeriod extends Command
             $this->info("Closed the period starting {$period->starts_on->toDateString()}.");
         }
 
+        return true;
+    }
+
+    private function anchor(Anchoring $anchoring): bool
+    {
         try {
             foreach ($anchoring->pending() as $anchored) {
                 $this->info("Anchored the period starting {$anchored->starts_on->toDateString()} at {$anchored->anchor_ref}.");
@@ -55,9 +68,9 @@ class LedgerClosePeriod extends Command
         } catch (AnchorFailed $failure) {
             $this->error($failure->getMessage());
 
-            return self::FAILURE;
+            return false;
         }
 
-        return self::SUCCESS;
+        return true;
     }
 }

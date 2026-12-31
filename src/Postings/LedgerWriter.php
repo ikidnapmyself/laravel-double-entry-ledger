@@ -13,6 +13,7 @@ use Ikidnapmyself\DoubleEntryLedger\Events\TransactionPosted;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\IdempotencyConflict;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\InsufficientBalance;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\UnbalancedPosting;
+use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
 use Ikidnapmyself\DoubleEntryLedger\Models\ImportedKey;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
@@ -48,6 +49,10 @@ final class LedgerWriter
         Metadata::assertValid($metadata);
         $fingerprint = $posting->fingerprint();
 
+        if ($posting->idempotencyKey() === '' || mb_strlen($posting->idempotencyKey()) > 191 || $posting->type() === '' || mb_strlen($posting->type()) > 64) {
+            throw new InvalidArgumentException('A posting needs an idempotency key of 1 to 191 characters and a type of 1 to 64.');
+        }
+
         if ($fingerprint !== null && ($fingerprint === '' || strlen($fingerprint) > 191)) {
             throw new InvalidArgumentException('A fingerprint is 1 to 191 characters long.');
         }
@@ -55,8 +60,10 @@ final class LedgerWriter
         $connection = LedgerDatabase::connection();
 
         return $connection->transaction(function () use ($posting, $ledger, $metadata, $fingerprint, $connection): LedgerTransaction {
-            $now = CarbonImmutable::now('UTC');
-            $period = $this->periods->current($now);
+            // The period comes before the head, so a caller that posts to several ledgers can't deadlock with a
+            // writer that opens the next period.
+            $started = CarbonImmutable::now('UTC');
+            $period = $this->periods->current($started);
             $this->ledgers->ensureHead($ledger);
 
             // Locking the head before the accounts serializes writers per ledger, so account locks can't deadlock.
@@ -76,6 +83,18 @@ final class LedgerWriter
                 self::assertSameUse($posting, $imported->ledger, $imported->type, $imported->fingerprint);
 
                 return $imported->transaction;
+            }
+
+            // Read again under the head lock, so seq order is time order and no writer lands in a period behind the chain.
+            $last = LedgerTransaction::query()->where('ledger', $ledger)->where('seq', $head->seq)->sharedLock()->first();
+            $now = CarbonImmutable::now('UTC');
+
+            if ($last !== null && $last->created_at->gt($now)) {
+                $now = $last->created_at->utc();
+            }
+
+            if ($now->toDateString() !== $started->toDateString() || ($last !== null && $last->period_id !== $period->id)) {
+                $period = $this->periods->current($last === null ? $now : $now->max($this->startOf($last->period_id)));
             }
 
             $lines = $this->lockAccounts($posting->lines(new Accounts($ledger)));
@@ -123,6 +142,11 @@ final class LedgerWriter
 
             return $transaction;
         }, self::ATTEMPTS);
+    }
+
+    private function startOf(string $periodId): CarbonImmutable
+    {
+        return CarbonImmutable::parse(AccountingPeriod::query()->sharedLock()->findOrFail($periodId)->starts_on->toDateString(), 'UTC');
     }
 
     /**

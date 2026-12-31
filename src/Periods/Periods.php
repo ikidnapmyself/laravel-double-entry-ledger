@@ -47,7 +47,7 @@ final class Periods
             $last = AccountingPeriod::query()->lockForUpdate()->findOrFail($last->id);
         }
 
-        for ($guard = 0; $last->ends_on !== null && $last->ends_on->lt($day); $guard++) {
+        for ($guard = 0; $last->ends_on !== null && $last->ends_on->toDateString() < $day->toDateString(); $guard++) {
             if ($guard > 10_000) {
                 throw new LogicException('Too many periods to create at once.');
             }

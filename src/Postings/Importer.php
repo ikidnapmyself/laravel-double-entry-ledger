@@ -39,8 +39,9 @@ final class Importer
 
             $names = array_column($keys, 'key');
 
+            // Locking reads see postings that committed while the import waited for the head. MySQL's plain reads don't.
             foreach (array_chunk($names, 500) as $chunk) {
-                if (LedgerTransaction::query()->whereIn('idempotency_key', $chunk)->exists() || ImportedKey::query()->whereIn('idempotency_key', $chunk)->exists()) {
+                if (LedgerTransaction::query()->whereIn('idempotency_key', $chunk)->sharedLock()->first() !== null || ImportedKey::query()->whereIn('idempotency_key', $chunk)->sharedLock()->first() !== null) {
                     throw new IdempotencyConflict('An imported key is already in use.');
                 }
             }

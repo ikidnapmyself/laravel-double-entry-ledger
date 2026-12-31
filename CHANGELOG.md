@@ -2,6 +2,22 @@
 
 All notable changes to this package are listed here. It follows [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+Run `php artisan migrate` after updating. If you published the migrations, publish them again first. On MySQL and MariaDB the new migration rebuilds the heads, accounts, transactions and imported keys tables, so plan for it on a large ledger.
+
+### Fixed
+
+- MySQL and MariaDB treated owner keys and idempotency keys that differ only in case or accents as the same one.
+- An import could accept a key that a concurrent posting had just used, which counted it twice on MySQL.
+- Owners that weren't saved yet shared one account. They're now refused.
+- Empty idempotency keys and types are refused. A second posting with an empty key used to be dropped.
+- Postings that race at a period boundary, or come from a server with a slow clock, no longer land in a period behind the chain.
+- East of UTC, postings on a period's last day went into the next period. Rows already posted keep their period.
+- The verifier no longer fails on a closed period with more than 65,535 accounts.
+- Verifying, closing and reversing work when the app enforces a morph map.
+- `ledger:close-period` anchors closed periods even when a later one fails verification.
+
 ## 0.1.0 - 2026-12-28
 
 First release, extracted from the ledger of an existing Laravel app.

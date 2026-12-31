@@ -451,7 +451,6 @@ final class Verifier
         $failures = [];
         $closeRecords = AuditEntry::query()
             ->where('action', 'period.closed')
-            ->where('subject_type', (new AccountingPeriod)->getMorphClass())
             ->get()
             ->keyBy('subject_id');
 
@@ -529,11 +528,12 @@ final class Verifier
                 ->groupBy('account_id')
                 ->pluck('total', 'account_id');
             $checkpoints = BalanceCheckpoint::query()->where('period_id', $period->id)->pluck('balance', 'account_id');
-            $accounts = LedgerAccount::query()
-                ->whereIn('id', $totals->keys()->merge($checkpoints->keys())->unique()->all())
-                ->get();
 
-            foreach ($accounts as $account) {
+            foreach (LedgerAccount::query()->lazyById(1000) as $account) {
+                if (! $totals->has($account->id) && ! $checkpoints->has($account->id)) {
+                    continue;
+                }
+
                 $name = "{$account->code}/{$account->owner_key}/{$account->currency}";
                 $total = (int) ($totals[$account->id] ?? 0);
 
