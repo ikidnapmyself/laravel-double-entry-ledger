@@ -207,3 +207,18 @@ it('refuses bulk edits of append-only rows through the model', function (Closure
     'update or insert' => [fn () => LedgerEntry::query()->updateOrInsert(['amount' => 500], ['amount' => 1])],
     'touch' => [fn () => LedgerTransaction::query()->touch('created_at')],
 ]);
+
+it('reads the close records once per run, however many ledgers there are', function () {
+    config(['ledger.ledgers' => array_fill_keys(['credit', 'cost', 'points', 'tips'], null)]);
+    signedSeptember();
+    $verifier = app(Verifier::class);
+
+    DB::enableQueryLog();
+    expect($verifier->verify())->toBe([]);
+    $reads = array_filter(DB::getQueryLog(), fn (array $query): bool => in_array(PeriodClose::ACTION, $query['bindings'], true));
+    DB::disableQueryLog();
+    expect($reads)->toHaveCount(1);
+
+    reopenSeptember();
+    expect($verifier->verify())->toContain('Period 2026-09-01: has a close record but is open.');
+});
