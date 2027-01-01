@@ -19,7 +19,7 @@ Run `ledger:verify` right after the upgrade and before the next close, because i
 - A closed period set back to open in the database could be rewritten, closed and signed again. The verifier now compares every period with its close record, and a period closes only once.
 - A transaction added to a closed period with a backdated time went unnoticed.
 - A signature removed from a period and its close record went unnoticed, even with a key configured.
-- A row with an unknown hash version stopped the verifier with an exception. It's now reported like any other failure.
+- A row with an unknown hash version, or heads of the wrong type, stopped the verifier with an exception. They're now reported like any other failure.
 - The README checked an anchored file with the key inside that file, which proves nothing if the whole file was replaced.
 - Updates and deletes through a query on an append-only model skipped the append-only check.
 - The `genesis` of a ledger with a dot in its name was ignored.

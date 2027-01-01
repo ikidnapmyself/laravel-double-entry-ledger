@@ -318,11 +318,11 @@ final class Verifier
     {
         $head = $since?->heads[$chain] ?? null;
 
-        if ($head === null) {
+        if (! is_array($head)) {
             return [0, $this->ledgers->genesis($chain)];
         }
 
-        return [(int) $head['seq'], (string) $head['hash']];
+        return [(int) $head['seq'], self::hashOf($head)];
     }
 
     /**
@@ -500,7 +500,7 @@ final class Verifier
             if ($record === null) {
                 $failures[] = "{$label}: no close record.";
             } else {
-                if (Chain::sortKeys($period->heads ?? []) !== Chain::sortKeys((array) ($record->payload['heads'] ?? []))) {
+                if (Chain::sortKeys((array) ($period->heads ?? [])) !== Chain::sortKeys((array) ($record->payload['heads'] ?? []))) {
                     $failures[] = "{$label}: heads differ from its close record.";
                 }
 
@@ -658,7 +658,7 @@ final class Verifier
         $heads = [];
 
         foreach ($periods->where('status', PeriodStatus::Closed) as $period) {
-            $heads[$period->id][] = $period->heads ?? [];
+            $heads[$period->id][] = (array) ($period->heads ?? []);
         }
 
         foreach ($closeRecords as $id => $records) {
@@ -709,7 +709,7 @@ final class Verifier
                 $seq = (int) ($heads[$chain]['seq'] ?? 0);
 
                 if ($seq > 0) {
-                    $published[$seq][] = (string) ($heads[$chain]['hash'] ?? '');
+                    $published[$seq][] = self::hashOf($heads[$chain]);
                 }
             }
         }
@@ -736,5 +736,17 @@ final class Verifier
         }
 
         return $failures;
+    }
+
+    /**
+     * A head edited in the database can hold anything. What isn't a hash matches none, and is reported as such.
+     *
+     * @param  array<mixed>  $head
+     */
+    private static function hashOf(array $head): string
+    {
+        $hash = $head['hash'] ?? null;
+
+        return is_string($hash) ? $hash : '';
     }
 }
