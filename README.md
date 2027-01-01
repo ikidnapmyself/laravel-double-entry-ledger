@@ -279,7 +279,7 @@ LEDGER_DB_CONNECTION=accounting   # every model, transaction and the migration u
 LEDGER_TABLE_PREFIX=acct_         # acct_ledger_transactions, acct_ledger_entries, …
 ```
 
-On MySQL and MariaDB, ledger names, account codes, owner keys and idempotency keys use a binary collation, so values that differ only in case, accents or trailing spaces stay apart. SQLite and PostgreSQL already compare them that way.
+On MySQL and MariaDB, owner keys and idempotency keys use a binary collation, so values that differ only in case, accents or trailing spaces stay apart. SQLite and PostgreSQL already compare them that way. Ledger names and account codes keep the connection's collation, so spell each one the same way everywhere.
 
 The prefix keeps the package's tables apart from an app's own `ledger_*` tables. Foreign keys and joins follow it.
 

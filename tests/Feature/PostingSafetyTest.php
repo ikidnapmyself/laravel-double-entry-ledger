@@ -16,6 +16,7 @@ use Ikidnapmyself\DoubleEntryLedger\Tests\Support\Actor;
 use Ikidnapmyself\DoubleEntryLedger\Tests\Support\FakePosting;
 use Ikidnapmyself\DoubleEntryLedger\Verification\Verifier;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Database\MySqlConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -36,6 +37,14 @@ it('keeps owners apart whose keys differ in case', function () {
 
     expect($accounts->of($owner('aB3x'), 'wallet', 'EUR')->id)->not->toBe($accounts->of($owner('Ab3x'), 'wallet', 'EUR')->id);
 });
+
+it('keeps one account for a code spelled in another case on MySQL and MariaDB', function () {
+    postGrant('ann', 5, 'first');
+    postSpend('ann', 2, 'Wallet');
+
+    expect(balanceOf('ann'))->toBe(3)
+        ->and(LedgerAccount::query()->where('owner_key', ownerKey('ann'))->count())->toBe(1);
+})->skip(fn (): bool => ! DB::connection() instanceof MySqlConnection, 'Other databases compare account codes exactly.');
 
 it('refuses an owner that is not saved', function () {
     $unsaved = new Actor(['name' => 'new']);
