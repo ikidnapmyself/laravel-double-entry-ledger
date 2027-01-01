@@ -371,13 +371,16 @@ final class Verifier
      */
     private function start(string $chain, ?AccountingPeriod $since): array
     {
-        $head = $since?->heads[$chain] ?? null;
+        /** @var array<mixed> $heads what the database holds, which an edit can change */
+        $heads = (array) ($since->heads ?? []);
+        $head = $heads[$chain] ?? null;
 
-        if (! is_array($head)) {
+        // Without a usable seq, the chain is checked from its genesis.
+        if (! is_array($head) || ! is_int($head['seq'] ?? null)) {
             return [0, $this->ledgers->genesis($chain)];
         }
 
-        return [(int) $head['seq'], self::hashOf($head)];
+        return [$head['seq'], self::hashOf($head)];
     }
 
     /**
