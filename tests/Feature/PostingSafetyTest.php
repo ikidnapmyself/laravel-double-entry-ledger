@@ -162,6 +162,17 @@ it('verifies a closed period with more accounts than a statement takes parameter
     expect(app(Verifier::class)->verify())->toBe(["Period 2026-01-01: checkpoint for account wallet/{$accounts[0]['owner_key']}/EUR is 1, entries 0."]);
 })->skip(fn (): bool => DB::connection()->getDriverName() === 'sqlite', 'SQLite has no such limit.');
 
+it('keeps the time of a posting that is behind the last one in the same period', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-09-15 10:00', 'UTC'));
+    $first = postGrant('ann', 5, 'first');
+    $this->travelTo(CarbonImmutable::parse('2026-09-02 08:00', 'UTC'));
+    $second = postGrant('ann', 5, 'second');
+
+    expect($second->created_at->format('Y-m-d H:i'))->toBe('2026-09-02 08:00')
+        ->and($second->period_id)->toBe($first->period_id)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
 it('follows the last transaction when a slow clock points at a closed period', function () {
     config(['ledger.periods.close_grace_days' => 0]);
     $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));

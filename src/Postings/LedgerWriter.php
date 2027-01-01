@@ -85,13 +85,17 @@ final class LedgerWriter
                 return $imported->transaction;
             }
 
-            // Never behind the last transaction, so seq order is time and period order. Its period exists, so this
-            // creates none: that would lock the period before it, which writers waiting for this head hold.
+            // Never in a period before the last transaction's, so seq order is period order. That period exists, so
+            // this creates none: that would lock the period before it, which writers waiting for this head hold.
             $last = LedgerTransaction::query()->where('ledger', $ledger)->where('seq', $head->seq)->sharedLock()->first();
 
             if ($last !== null) {
-                $now = $now->max($last->created_at->utc());
-                $period = $this->later($period, $last->period_id);
+                $later = $this->later($period, $last->period_id);
+
+                if ($later->id !== $period->id) {
+                    $now = $now->max($last->created_at->utc());
+                    $period = $later;
+                }
             }
 
             Periods::assertOpen($period);
