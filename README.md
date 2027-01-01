@@ -252,6 +252,20 @@ On a long history, `ledger:verify --since-last-close` and `Verifier::verifySince
 
 Failures come back as a list of sentences, are logged as critical, and are written to the audit log when it still accepts writes.
 
+Every run, from a command, a period close or your own code, also dispatches `Ikidnapmyself\DoubleEntryLedger\Events\LedgerVerified`, whether it passed or failed. Listen for it to send an alert, or to notice that no check ran:
+
+```php
+use Ikidnapmyself\DoubleEntryLedger\Events\LedgerVerified;
+
+Event::listen(function (LedgerVerified $event): void {
+    if (! $event->passed()) {
+        // $event->failures lists them. $event->sinceLastClose tells a shorter check from a full one.
+    }
+});
+```
+
+A period close verifies before it closes, so a pass doesn't mean the period closed. An exception from a listener is reported, and the result is still returned.
+
 ### Hash versions
 
 Rows are permanent, so each transaction stores the version of the layout it was hashed with in `hash_version`. If the layout changes in a later release, new transactions get the next version and the verifier still checks older ones with theirs. The version belongs to the package: every app on one release writes the same one.
@@ -325,7 +339,20 @@ The prefix keeps the package's tables apart from an app's own `ledger_*` tables.
 
 ## Reports
 
-`LedgerOverview` returns plain arrays for an admin page: system accounts, the lowest accounts of a code, totals per currency, paginated transactions, activity per day and currency, periods and the audit log. `Comparison::previous($cadence, $from, $to)` gives the same span one cadence unit earlier.
+`LedgerOverview` returns plain arrays for an admin page: system accounts, the lowest accounts of a code, totals per ledger and currency, paginated transactions, activity per day, ledger and currency, periods and the audit log. `Comparison::previous($cadence, $from, $to)` gives the same span one cadence unit earlier.
+
+Amounts are in the currency's minor unit, unless you keep a ledger in a finer one, such as nanos. Say so in the config, so the page that shows its amounts can ask:
+
+```php
+'ledgers' => [
+    'general' => ['genesis' => null],
+    'costs' => ['genesis' => null, 'decimals' => 9],
+],
+```
+
+`app(Ledgers::class)->decimals('costs')` returns 9, for every currency in that ledger. Without the setting it returns null, which means each currency's own minor unit: 2 decimals for EUR and none for JPY. It's for display only, so it changes nothing stored or hashed.
+
+Reports never add up two ledgers. `lowest()` sorts accounts of all ledgers together, so pass it a `ledger` if they count in different units.
 
 ## Testing
 

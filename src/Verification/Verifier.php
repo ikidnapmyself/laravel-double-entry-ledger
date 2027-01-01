@@ -7,6 +7,7 @@ use Ikidnapmyself\DoubleEntryLedger\Audit\Audit;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Chain;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Ledgers;
 use Ikidnapmyself\DoubleEntryLedger\Database\LedgerDatabase;
+use Ikidnapmyself\DoubleEntryLedger\Events\LedgerVerified;
 use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
 use Ikidnapmyself\DoubleEntryLedger\Models\AuditEntry;
 use Ikidnapmyself\DoubleEntryLedger\Models\BalanceCheckpoint;
@@ -20,6 +21,7 @@ use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodStatus;
 use Ikidnapmyself\DoubleEntryLedger\Postings\Import;
 use Ikidnapmyself\DoubleEntryLedger\Signing\SignedHead;
 use Ikidnapmyself\DoubleEntryLedger\Signing\Signer;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
 
@@ -31,7 +33,7 @@ use Illuminate\Support\Facades\Log;
  */
 final class Verifier
 {
-    public function __construct(private Audit $audit, private Ledgers $ledgers, private Signer $signer) {}
+    public function __construct(private Audit $audit, private Ledgers $ledgers, private Signer $signer, private Dispatcher $events) {}
 
     /**
      * Checks everything from the first entry.
@@ -105,6 +107,9 @@ final class Verifier
             // A broken audit chain can refuse this record, and the failures still have to reach the caller.
             rescue(fn (): AuditEntry => $this->audit->record('ledger.verification_failed', payload: ['failures' => $reported]), report: false);
         }
+
+        // The result has to reach the caller, such as a period close, even when a listener throws.
+        rescue(fn () => $this->events->dispatch(new LedgerVerified($failures, $sinceLastClose)));
 
         return $failures;
     }

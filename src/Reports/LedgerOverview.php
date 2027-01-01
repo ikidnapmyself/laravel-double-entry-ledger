@@ -18,7 +18,7 @@ use Illuminate\Pagination\LengthAwarePaginator;
  * @phpstan-type EntryRow array{account_id: string, code: string, owner_key: string, currency: string, amount: int}
  * @phpstan-type TransactionRow array{id: string, ledger: string, seq: int, type: string, ref_type: string|null, ref_id: string|null, reason: string|null, reverses: string|null, metadata: array<string, mixed>|null, at: string, entries: list<EntryRow>}
  * @phpstan-type PeriodRow array{id: string, starts_on: string, ends_on: string|null, cadence: string, status: string, closed_at: string|null, anchored_at: string|null}
- * @phpstan-type ActivityDay array{date: string, currency: string, volume: int}
+ * @phpstan-type ActivityDay array{date: string, ledger: string, currency: string, volume: int}
  * @phpstan-type AuditRow array{seq: int, action: string, actor_type: string|null, actor_id: string|null, subject_type: string|null, subject_id: string|null, reason: string|null, at: string}
  */
 final class LedgerOverview
@@ -42,14 +42,16 @@ final class LedgerOverview
     }
 
     /**
-     * Accounts with one code, lowest balance first, such as every customer wallet.
+     * Accounts with one code, lowest balance first, such as every customer wallet. Name the ledger if ledgers that
+     * share the code count in different units.
      *
      * @return list<AccountRow>
      */
-    public function lowest(string $code, int $limit = 25): array
+    public function lowest(string $code, int $limit = 25, ?string $ledger = null): array
     {
         return array_values(LedgerAccount::query()
             ->where('code', $code)
+            ->when($ledger !== null, fn ($query) => $query->where('ledger', $ledger))
             ->orderBy('cached_balance')
             ->orderBy('owner_key')
             ->limit($limit)
@@ -59,16 +61,28 @@ final class LedgerOverview
     }
 
     /**
-     * @return array{count: int, totals: array<string, int>, negative: int}
+     * Totals are per ledger and then currency, because ledgers can count one currency in different units.
+     *
+     * @return array{count: int, totals: array<string, array<string, int>>, negative: int}
      */
     public function totals(string $code): array
     {
         $accounts = LedgerAccount::query()->where('code', $code)->toBase();
+        $sums = (clone $accounts)
+            ->groupBy('ledger', 'currency')
+            ->orderBy('ledger')
+            ->orderBy('currency')
+            ->selectRaw('ledger, currency, sum(cached_balance) as total')
+            ->get();
+        $totals = [];
+
+        foreach ($sums as $sum) {
+            $totals[(string) $sum->ledger][(string) $sum->currency] = (int) $sum->total;
+        }
 
         return [
             'count' => (clone $accounts)->count(),
-            'totals' => (clone $accounts)->groupBy('currency')->selectRaw('currency, sum(cached_balance) as total')
-                ->pluck('total', 'currency')->map(fn (mixed $total): int => (int) $total)->all(),
+            'totals' => $totals,
             'negative' => (clone $accounts)->where('cached_balance', '<', 0)->count(),
         ];
     }
@@ -113,9 +127,9 @@ final class LedgerOverview
     }
 
     /**
-     * Postings in a span and the value they moved per currency, which is the sum of their credits.
+     * Postings in a span and the value they moved per ledger and currency, which is the sum of their credits.
      *
-     * @return array{postings: int, volume: array<string, int>, daily: list<ActivityDay>}
+     * @return array{postings: int, volume: array<string, array<string, int>>, daily: list<ActivityDay>}
      */
     public function activity(CarbonImmutable $from, CarbonImmutable $to): array
     {
@@ -132,18 +146,19 @@ final class LedgerOverview
             ->where('t.created_at', '<', $end)
             ->where('e.amount', '>', 0)
             ->toBase()
-            ->selectRaw("{$day} as day, a.currency as currency, SUM(e.amount) as volume")
-            ->groupBy('day', 'a.currency')
+            ->selectRaw("{$day} as day, t.ledger as ledger, a.currency as currency, SUM(e.amount) as volume")
+            ->groupBy('day', 't.ledger', 'a.currency')
             ->orderBy('day')
+            ->orderBy('t.ledger')
             ->orderBy('a.currency')
             ->get()
-            ->map(fn (object $row): array => ['date' => substr((string) $row->day, 0, 10), 'currency' => (string) $row->currency, 'volume' => (int) $row->volume])
+            ->map(fn (object $row): array => ['date' => substr((string) $row->day, 0, 10), 'ledger' => (string) $row->ledger, 'currency' => (string) $row->currency, 'volume' => (int) $row->volume])
             ->all());
 
         $volume = [];
 
         foreach ($daily as $day) {
-            $volume[$day['currency']] = ($volume[$day['currency']] ?? 0) + $day['volume'];
+            $volume[$day['ledger']][$day['currency']] = ($volume[$day['ledger']][$day['currency']] ?? 0) + $day['volume'];
         }
 
         return [
