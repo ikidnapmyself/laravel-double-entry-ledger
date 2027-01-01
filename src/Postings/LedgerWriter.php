@@ -2,7 +2,6 @@
 
 namespace Ikidnapmyself\DoubleEntryLedger\Postings;
 
-use Carbon\CarbonImmutable;
 use Ikidnapmyself\DoubleEntryLedger\Accounts\Accounts;
 use Ikidnapmyself\DoubleEntryLedger\Accounts\Line;
 use Ikidnapmyself\DoubleEntryLedger\Audit\Audit;
@@ -62,8 +61,7 @@ final class LedgerWriter
         return $connection->transaction(function () use ($posting, $ledger, $metadata, $fingerprint, $connection): LedgerTransaction {
             // The period comes before the head, so a caller that posts to several ledgers can't deadlock with a
             // writer that opens the next period.
-            $now = CarbonImmutable::now('UTC');
-            $period = $this->periods->holding($now);
+            [$period, $now] = $this->periods->forPosting();
             $this->ledgers->ensureHead($ledger);
 
             // Locking the head before the accounts serializes writers per ledger, so account locks can't deadlock.

@@ -3,11 +3,14 @@
 namespace Ikidnapmyself\DoubleEntryLedger\Periods;
 
 use Carbon\CarbonImmutable;
+use Ikidnapmyself\DoubleEntryLedger\Database\LedgerDatabase;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\ClosedPeriod;
 use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
 use Illuminate\Contracts\Config\Repository;
+use Illuminate\Database\Connection;
 use Illuminate\Support\Str;
 use LogicException;
+use WeakMap;
 
 /**
  * Periods follow one another without gaps or overlap. Each new period ends where the cadence in config ends
@@ -15,6 +18,9 @@ use LogicException;
  */
 final class Periods
 {
+    /** @var WeakMap<Connection, array{period: AccountingPeriod, at: CarbonImmutable}>|null the period each open transaction posts in */
+    private static ?WeakMap $posting = null;
+
     public function __construct(private Repository $config) {}
 
     public function cadence(): Cadence
@@ -73,6 +79,43 @@ final class Periods
         }
 
         return AccountingPeriod::query()->whereKey($last->id)->sharedLock()->firstOrFail();
+    }
+
+    /**
+     * The period a posting goes into and its time, which may be closed. A transaction that runs past the end of its
+     * period stays in it, at the last time it posted there. It holds a ledger's head by then, so asking for the next
+     * period would deadlock with a writer that holds this one and waits for that head.
+     *
+     * @return array{AccountingPeriod, CarbonImmutable}
+     */
+    public function forPosting(): array
+    {
+        $connection = LedgerDatabase::connection();
+        $open = self::$posting ??= new WeakMap;
+        $now = CarbonImmutable::now('UTC');
+        $held = $open[$connection] ?? null;
+
+        if ($held !== null && $held['period']->ends_on !== null && $held['period']->ends_on->toDateString() < $now->toDateString()) {
+            $period = AccountingPeriod::query()->whereKey($held['period']->id)->sharedLock()->firstOrFail();
+
+            if ($period->status === PeriodStatus::Open) {
+                return [$period, $held['at']];
+            }
+        }
+
+        $period = $this->holding($now);
+
+        if ($held === null) {
+            $forget = function () use ($open, $connection): void {
+                unset($open[$connection]);
+            };
+            $connection->afterCommit($forget);
+            $connection->afterRollBack($forget);
+        }
+
+        $open[$connection] = ['period' => $period, 'at' => $now];
+
+        return [$period, $now];
     }
 
     /**

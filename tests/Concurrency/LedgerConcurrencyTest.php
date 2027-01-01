@@ -272,3 +272,32 @@ it('refuses an owner that another replacement takes while this one waits', funct
     expect(AuditEntry::query()->count())->toBe(1)
         ->and(app(Verifier::class)->verify())->toBe([]);
 });
+
+it('does not deadlock when one transaction posts on both sides of a period boundary', function (bool $replaces) {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'seed');
+    array_map(actor(...), ['bob', 'carl', 'dora']);
+
+    inParallel(3, function (int $worker) use ($replaces) {
+        if ($worker === 0) {
+            test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:58', 'UTC'));
+            DB::transaction(function () use ($replaces) {
+                $replaces
+                    ? app(AccountOwners::class)->replace(LedgerAccount::query()->where('owner_key', ownerKey('ann'))->sole(), actor('bob'), 'merged')
+                    : postGrant('bob', 5, 'before');
+                usleep(800_000);
+                test()->travelTo(CarbonImmutable::parse('2026-02-01 00:00:01', 'UTC'));
+                postGrant('bob', 5, 'after');
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        test()->travelTo(CarbonImmutable::parse($worker === 1 ? '2026-01-31 23:59:59' : '2026-02-01 00:00:00', 'UTC'));
+        DB::transaction(fn () => postGrant($worker === 1 ? 'carl' : 'dora', 5, "waits:{$worker}"));
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe($replaces ? 4 : 5)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+})->with(['after a replacement' => [true], 'after a posting' => [false]]);

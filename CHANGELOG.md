@@ -35,6 +35,7 @@ Run `ledger:verify` right after the upgrade and before the next close, because i
 - The README checked an anchored file with the key inside that file, which proves nothing if the whole file was replaced.
 - Updates and deletes through a query on an append-only model skipped the append-only check.
 - The `genesis` of a ledger with a dot in its name was ignored.
+- A database transaction that posted before and after the end of a period could deadlock with another writer. Its postings now all go into the period it started in.
 - `LedgerOverview::activity()` missed postings in the last second of the span.
 
 ## 0.2.0 - 2027-01-01

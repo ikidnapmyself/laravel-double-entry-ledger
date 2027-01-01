@@ -102,6 +102,8 @@ php artisan ledger:verify
 6. checks the lines: at least two, none zero, one ledger, zero per currency, and no account taken below 0, or further below, unless it allows that or the line overdraws it. Raising a negative balance is always allowed;
 7. writes the transaction, its entries, the cached balances and the new head.
 
+You can make several postings in one database transaction of your own. They all go into the period the first one went into, even if it ends meanwhile: a later posting then takes the time of the last one before the end. Use ledgers in the same order everywhere, so two such transactions can't deadlock.
+
 A posting can override `ref()` to link a model, `actor()` to record who asked, and `reason()`.
 
 `metadata()` returns an array that is stored on the transaction and hashed with it, so the verifier catches an edit to it. Values are strings, integers, booleans, null or arrays of them. Floats are refused, because databases can write them back in another form. Maps with only integer keys are also refused: MySQL re-sorts object keys and can hand one back as a list. Use a string key in the map, or a list. Audit payloads follow the same rules.

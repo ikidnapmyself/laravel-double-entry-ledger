@@ -194,3 +194,51 @@ it('follows the last transaction when a slow clock points at a closed period', f
     expect(postGrant('ann', 5, 'c')->period_id)->toBe($february->period_id)
         ->and(app(Verifier::class)->verify())->toBe([]);
 });
+
+it('keeps the postings of one transaction in the period it started in', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-09-30 23:59:58', 'UTC'));
+    $postings = DB::transaction(function (): array {
+        $before = postGrant('ann', 5, 'before');
+        $this->travelTo(CarbonImmutable::parse('2026-10-01 00:00:01', 'UTC'));
+
+        return [$before, postGrant('ann', 5, 'after')];
+    });
+    $next = postGrant('ann', 5, 'next');
+
+    expect($postings[1]->period_id)->toBe($postings[0]->period_id)
+        ->and($postings[1]->created_at->toDateTimeString())->toBe('2026-09-30 23:59:58')
+        ->and($next->period->starts_on->toDateString())->toBe('2026-10-01')
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('forgets the period of a transaction that rolled back', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-09-30 23:59:58', 'UTC'));
+
+    try {
+        DB::transaction(function () {
+            postGrant('ann', 5, 'before');
+
+            throw new RuntimeException('stop');
+        });
+    } catch (RuntimeException) {
+    }
+
+    $this->travelTo(CarbonImmutable::parse('2026-10-01 00:00:01', 'UTC'));
+
+    expect(postGrant('ann', 5, 'after')->period->starts_on->toDateString())->toBe('2026-10-01');
+});
+
+it('moves on when the period a transaction started in closes inside it', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-09-15 12:00', 'UTC'));
+
+    $after = DB::transaction(function (): LedgerTransaction {
+        postGrant('ann', 5, 'before');
+        $this->travelTo(CarbonImmutable::parse('2026-10-07 12:00', 'UTC'));
+        $this->artisan('ledger:close-period')->assertSuccessful();
+
+        return postGrant('ann', 5, 'after');
+    });
+
+    expect($after->period->starts_on->toDateString())->toBe('2026-10-01')
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
