@@ -171,10 +171,11 @@ it('refuses to close a period unsigned when it must be signed', function () {
         ->and(app(Verifier::class)->verify())->toBe([]);
 });
 
-it('refuses a first signed period that is not a date', function () {
-    config(['ledger.signing.required_from' => 'October']);
+it('refuses a first signed period that is not a date', function (string $date) {
+    config(['ledger.signing.required_from' => $date]);
     signedSeptember();
-})->throws(InvalidArgumentException::class, 'ledger.signing.required_from');
+})->with(['October', '2026-02-29', '2026-13-01'])
+    ->throws(InvalidArgumentException::class, 'ledger.signing.required_from');
 
 it('reports rows with an unknown hash version', function () {
     signedSeptember();
@@ -222,3 +223,19 @@ it('reads the close records once per run, however many ledgers there are', funct
     reopenSeptember();
     expect($verifier->verify())->toContain('Period 2026-09-01: has a close record but is open.');
 });
+
+it('reports heads of the wrong type instead of stopping', function (string $table, string $column, Closure $edit) {
+    signedSeptember();
+    $row = DB::table($table)->where($table === 'ledger_periods' ? 'starts_on' : 'action', $table === 'ledger_periods' ? '2026-09-01' : PeriodClose::ACTION)->first();
+    DB::table($table)->where('id', $row->id)->update([$column => json_encode($edit(json_decode($row->{$column}, true)))]);
+
+    expect(app(Verifier::class)->verify())->not->toBe([])
+        ->and(app(Verifier::class)->verifySinceLastClose())->not->toBe([])
+        ->and(AuditEntry::query()->where('action', 'ledger.verification_failed')->count())->toBe(2);
+})->with([
+    'hash in the period' => ['ledger_periods', 'heads', fn (array $heads): array => array_replace_recursive($heads, ['credit' => ['hash' => ['x']]])],
+    'hash in the close record' => ['ledger_audit_log', 'payload', fn (array $payload): array => array_replace_recursive($payload, ['heads' => ['credit' => ['hash' => ['x']]]])],
+    'one head in the period' => ['ledger_periods', 'heads', fn (array $heads): array => ['credit' => 'x'] + $heads],
+    'heads in the period' => ['ledger_periods', 'heads', fn (): string => 'x'],
+    'heads in the close record' => ['ledger_audit_log', 'payload', fn (array $payload): array => ['heads' => 'x'] + $payload],
+]);

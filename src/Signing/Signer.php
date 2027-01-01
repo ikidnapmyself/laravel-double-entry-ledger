@@ -106,7 +106,8 @@ final class Signer
             return $this->trustedKeys() !== [];
         }
 
-        if (! is_string($from) || ! CarbonImmutable::hasFormat($from, 'Y-m-d')) {
+        // The round trip refuses a day that isn't in the calendar, which would roll over into the next month.
+        if (! is_string($from) || ! CarbonImmutable::hasFormat($from, 'Y-m-d') || CarbonImmutable::parse($from)->toDateString() !== $from) {
             throw new InvalidArgumentException('ledger.signing.required_from must be a date such as 2027-01-01.');
         }
 
