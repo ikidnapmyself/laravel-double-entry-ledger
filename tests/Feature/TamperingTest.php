@@ -243,3 +243,39 @@ it('reports heads of the wrong type instead of stopping', function (string $tabl
     'heads in the period' => ['ledger_periods', 'heads', fn (): string => 'x'],
     'heads in the close record' => ['ledger_audit_log', 'payload', fn (array $payload): array => ['heads' => 'x'] + $payload],
 ]);
+
+it('decides from the stored period whether it must be signed', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-09-15 12:00', 'UTC'));
+    postGrant('ann', 500, 'sept');
+    $this->travelTo(CarbonImmutable::parse('2026-10-07 12:00', 'UTC'));
+    config(['ledger.signing.secret_key' => null, 'ledger.signing.required_from' => '2026-09-01']);
+    $period = AccountingPeriod::query()->sole();
+    $period->starts_on = CarbonImmutable::parse('2026-08-01');
+
+    expect(fn () => app(PeriodClose::class)->close($period))->toThrow(SigningKeyMissing::class)
+        ->and(AccountingPeriod::query()->sole()->status)->toBe(PeriodStatus::Open);
+});
+
+it('finds a changed head of a ledger that was empty at the close', function (mixed $hash) {
+    config(['ledger.signing.secret_key' => null]);
+    $period = signedSeptember();
+    $heads = ['cost' => ['seq' => 0, 'hash' => $hash]] + $period->heads;
+    DB::table('ledger_periods')->where('id', $period->id)->update(['heads' => json_encode($heads)]);
+    $record = AuditEntry::query()->where('action', PeriodClose::ACTION)->sole();
+    DB::table('ledger_audit_log')->where('id', $record->id)->update(['payload' => json_encode(['heads' => $heads] + $record->payload)]);
+    rewriteAudit();
+
+    expect(app(Verifier::class)->verify())->toBe(["cost: a published head at seq 0 isn't the ledger's genesis."]);
+})->with(['another hash' => [str_repeat('a', 64)], 'no hash' => [null], 'not a hash' => [['x']]]);
+
+it('accepts a genesis that was set while the ledger was still empty', function () {
+    signedSeptember();
+    config(['ledger.ledgers.cost.genesis' => str_repeat('a', 64)]);
+    app(LedgerWriter::class)->post(new FakePosting([
+        ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -5, 'ledger' => 'cost'],
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => 5, 'ledger' => 'cost'],
+    ], 'cost:1', ledger: 'cost'));
+
+    expect(app(Verifier::class)->verify())->toBe([])
+        ->and(app(Verifier::class)->verifySinceLastClose())->toBe([]);
+});
