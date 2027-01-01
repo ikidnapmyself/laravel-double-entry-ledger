@@ -2,6 +2,32 @@
 
 All notable changes to this package are listed here. It follows [Semantic Versioning](https://semver.org).
 
+## 0.2.0 - 2027-01-01
+
+### Upgrading
+
+Composer's `^0.1` doesn't install this release, so require `^0.2`. Then run `php artisan migrate`. If you published the migrations, publish them again first. Existing rows and their hashes don't change. SQLite and PostgreSQL skip the new migration.
+
+On MySQL and MariaDB, check these first:
+
+- MySQL must be 8.0.17 or later.
+- The migration rebuilds the accounts, transactions and imported keys tables, and writes wait while it does. Plan for it on a large ledger.
+- A foreign key from your own tables onto `idempotency_key` stops the migration. Drop it first. To add it back, give your column the same collation.
+- A join from a `utf8mb4_bin` column onto an owner key or idempotency key now needs an explicit `COLLATE`.
+- A retry must send its idempotency key in the same case. `Order-1` and `order-1` are now two postings.
+
+### Fixed
+
+- MySQL and MariaDB treated owner keys and idempotency keys that differ only in case or accents as the same one.
+- An import could accept a key that a concurrent posting had just used, which counted it twice on MySQL.
+- Owners that weren't saved yet shared one account. They're now refused.
+- Empty idempotency keys and types are refused. A second posting with an empty key used to be dropped.
+- Postings that race at a period boundary, or come from a server with a slow clock, no longer land in a period behind the chain. They move to the last transaction's period and take its time. Other postings keep their own time.
+- East of UTC, postings on a period's last day went into the next period. Rows already posted keep their period.
+- The verifier no longer fails on a closed period with more than 65,535 accounts.
+- Verifying, closing and reversing work when the app enforces a morph map.
+- `ledger:close-period` anchors closed periods even when a later one fails verification.
+
 ## 0.1.0 - 2026-12-28
 
 First release, extracted from the ledger of an existing Laravel app.

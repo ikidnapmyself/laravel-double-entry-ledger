@@ -6,6 +6,7 @@ use Ikidnapmyself\DoubleEntryLedger\Audit\Audit;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\InvalidCurrency;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
 use Illuminate\Database\Eloquent\Model;
+use InvalidArgumentException;
 use LogicException;
 
 /**
@@ -39,7 +40,13 @@ final class Accounts
 
     public static function ownerKey(Model $owner): string
     {
-        return $owner->getMorphClass().':'.Audit::key($owner);
+        $key = Audit::key($owner);
+
+        if ($key === null || $key === '') {
+            throw new InvalidArgumentException('Save '.$owner::class.' before it owns an account.');
+        }
+
+        return $owner->getMorphClass().':'.$key;
     }
 
     public static function assertCurrency(string $currency): void

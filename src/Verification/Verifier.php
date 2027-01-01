@@ -451,7 +451,6 @@ final class Verifier
         $failures = [];
         $closeRecords = AuditEntry::query()
             ->where('action', 'period.closed')
-            ->where('subject_type', (new AccountingPeriod)->getMorphClass())
             ->get()
             ->keyBy('subject_id');
 
@@ -529,18 +528,17 @@ final class Verifier
                 ->groupBy('account_id')
                 ->pluck('total', 'account_id');
             $checkpoints = BalanceCheckpoint::query()->where('period_id', $period->id)->pluck('balance', 'account_id');
-            $accounts = LedgerAccount::query()
-                ->whereIn('id', $totals->keys()->merge($checkpoints->keys())->unique()->all())
-                ->get();
 
-            foreach ($accounts as $account) {
-                $name = "{$account->code}/{$account->owner_key}/{$account->currency}";
-                $total = (int) ($totals[$account->id] ?? 0);
+            foreach ($totals->keys()->merge($checkpoints->keys())->unique()->chunk(1000) as $ids) {
+                foreach (LedgerAccount::query()->whereIn('id', $ids->all())->get() as $account) {
+                    $name = "{$account->code}/{$account->owner_key}/{$account->currency}";
+                    $total = (int) ($totals[$account->id] ?? 0);
 
-                if (! $checkpoints->has($account->id)) {
-                    $failures[] = "{$label}: missing checkpoint for account {$name}.";
-                } elseif ((int) $checkpoints[$account->id] !== $total) {
-                    $failures[] = "{$label}: checkpoint for account {$name} is {$checkpoints[$account->id]}, entries {$total}.";
+                    if (! $checkpoints->has($account->id)) {
+                        $failures[] = "{$label}: missing checkpoint for account {$name}.";
+                    } elseif ((int) $checkpoints[$account->id] !== $total) {
+                        $failures[] = "{$label}: checkpoint for account {$name} is {$checkpoints[$account->id]}, entries {$total}.";
+                    }
                 }
             }
         }

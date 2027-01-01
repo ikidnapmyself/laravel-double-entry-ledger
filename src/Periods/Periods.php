@@ -33,6 +33,23 @@ final class Periods
      */
     public function current(?CarbonImmutable $at = null): AccountingPeriod
     {
+        return self::assertOpen($this->holding($at));
+    }
+
+    public static function assertOpen(AccountingPeriod $period): AccountingPeriod
+    {
+        if ($period->status !== PeriodStatus::Open) {
+            throw new ClosedPeriod("{$period->label()} is closed.");
+        }
+
+        return $period;
+    }
+
+    /**
+     * Like current(), but the period may be closed.
+     */
+    public function holding(?CarbonImmutable $at = null): AccountingPeriod
+    {
         $day = ($at ?? CarbonImmutable::now('UTC'))->utc()->startOfDay();
         $cadence = $this->cadence();
 
@@ -47,7 +64,7 @@ final class Periods
             $last = AccountingPeriod::query()->lockForUpdate()->findOrFail($last->id);
         }
 
-        for ($guard = 0; $last->ends_on !== null && $last->ends_on->lt($day); $guard++) {
+        for ($guard = 0; $last->ends_on !== null && $last->ends_on->toDateString() < $day->toDateString(); $guard++) {
             if ($guard > 10_000) {
                 throw new LogicException('Too many periods to create at once.');
             }
@@ -55,13 +72,7 @@ final class Periods
             $last = $this->next($last, $cadence);
         }
 
-        $period = AccountingPeriod::query()->whereKey($last->id)->sharedLock()->firstOrFail();
-
-        if ($period->status !== PeriodStatus::Open) {
-            throw new ClosedPeriod("{$period->label()} is closed.");
-        }
-
-        return $period;
+        return AccountingPeriod::query()->whereKey($last->id)->sharedLock()->firstOrFail();
     }
 
     /**

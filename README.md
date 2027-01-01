@@ -20,7 +20,7 @@ The ledger is tamper-evident: the database alone shows any edit that wasn't rewr
 
 - PHP 8.4 or later with `ext-sodium`
 - Laravel 13
-- SQLite, MySQL 8 or PostgreSQL. Concurrent writers need MySQL or PostgreSQL.
+- SQLite, MySQL 8.0.17 or later, or PostgreSQL. Concurrent writers need MySQL or PostgreSQL.
 
 ## Quick start
 
@@ -97,9 +97,10 @@ php artisan ledger:verify
 1. finds or opens the current period, with a shared lock;
 2. locks the ledger's head, which serializes writers on one ledger;
 3. returns the original transaction if the idempotency key exists, or was imported. The same key on another type or ledger, or with another fingerprint, throws `IdempotencyConflict`;
-4. asks the posting for its lines, then locks every account in id order;
-5. checks the lines: at least two, none zero, one ledger, zero per currency, and no account taken below 0, or further below, unless it allows that or the line overdraws it. Raising a negative balance is always allowed;
-6. writes the transaction, its entries, the cached balances and the new head.
+4. moves the time and period up to the last transaction's if they're behind it, and throws `ClosedPeriod` if the period is closed;
+5. asks the posting for its lines, then locks every account in id order;
+6. checks the lines: at least two, none zero, one ledger, zero per currency, and no account taken below 0, or further below, unless it allows that or the line overdraws it. Raising a negative balance is always allowed;
+7. writes the transaction, its entries, the cached balances and the new head.
 
 A posting can override `ref()` to link a model, `actor()` to record who asked, and `reason()`.
 
@@ -111,7 +112,7 @@ Once the outermost database transaction around a new posting commits, the writer
 
 Each refusal is its own exception under `Ikidnapmyself\DoubleEntryLedger\Exceptions`, all extending `LedgerException`.
 
-`Accounts::system($code, $currency)` resolves an account the app holds. `Accounts::of($model, $code, $currency)` resolves one a model owns, through a polymorphic owner. Each is created on first use. An owner can hold the same code in several currencies.
+`Accounts::system($code, $currency)` resolves an account the app holds. `Accounts::of($model, $code, $currency)` resolves one a model owns, through a polymorphic owner. Each is created on first use. The owner must be saved first. An owner can hold the same code in several currencies.
 
 `Wallet` builds the debit side of a posting from one account: `spend()` refuses to take it below 0, and `charge()` takes the full amount and marks the line as an overdraw.
 
@@ -184,7 +185,7 @@ LEDGER_ANCHOR_DRIVER=disk
 LEDGER_ANCHOR_DISK=ledger-heads
 ```
 
-After each close, the period's heads, signature and public key go to one JSON file per period on that disk. The anchor never overwrites a file. Use a disk that can't be rewritten, such as an S3 bucket with object lock. If the write fails, the period stays closed and the next `ledger:close-period` retries it. To anchor somewhere else, set the driver to a class that implements `Ikidnapmyself\DoubleEntryLedger\Anchors\Anchor`.
+After each close, the period's heads, signature and public key go to one JSON file per period on that disk. The anchor never overwrites a file. Use a disk that can't be rewritten, such as an S3 bucket with object lock. If the write fails, the period stays closed and the next `ledger:close-period` retries it, even when that run can't close another period. To anchor somewhere else, set the driver to a class that implements `Ikidnapmyself\DoubleEntryLedger\Anchors\Anchor`.
 
 Anyone holding an anchored file can check it with the public key alone:
 
@@ -277,6 +278,8 @@ The ledger uses the default connection and tables named `ledger_*`. Before migra
 LEDGER_DB_CONNECTION=accounting   # every model, transaction and the migration use it
 LEDGER_TABLE_PREFIX=acct_         # acct_ledger_transactions, acct_ledger_entries, …
 ```
+
+On MySQL and MariaDB, owner keys and idempotency keys use a binary collation, so values that differ only in case, accents or trailing spaces stay apart. SQLite and PostgreSQL already compare them that way. Ledger names and account codes keep the connection's collation, so spell each one the same way everywhere.
 
 The prefix keeps the package's tables apart from an app's own `ledger_*` tables. Foreign keys and joins follow it.
 

@@ -1,10 +1,16 @@
 <?php
 
 use Carbon\CarbonImmutable;
+use Ikidnapmyself\DoubleEntryLedger\Accounts\Accounts;
+use Ikidnapmyself\DoubleEntryLedger\Accounts\Line;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\AlreadyReversed;
+use Ikidnapmyself\DoubleEntryLedger\Exceptions\IdempotencyConflict;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\InsufficientBalance;
 use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
+use Ikidnapmyself\DoubleEntryLedger\Models\ImportedKey;
+use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
+use Ikidnapmyself\DoubleEntryLedger\Postings\Importer;
 use Ikidnapmyself\DoubleEntryLedger\Postings\LedgerWriter;
 use Ikidnapmyself\DoubleEntryLedger\Postings\Reversals;
 use Ikidnapmyself\DoubleEntryLedger\Tests\Support\FakePosting;
@@ -80,5 +86,87 @@ it('creates each period once when the first postings of a period race', function
 
     expect(AccountingPeriod::query()->count())->toBe(4)
         ->and(LedgerTransaction::query()->count())->toBe(7)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('refuses to import a key that a posting commits while the import waits', function () {
+    actor('ann');
+    postGrant('bob', 1, 'seed');
+
+    inParallel(2, function (int $worker) {
+        if ($worker === 0) {
+            DB::transaction(function () {
+                postGrant('ann', 500, 'grant:ann');
+                usleep(800_000);
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+
+        try {
+            app(Importer::class)->import('credit', 'import:1', fn (Accounts $accounts): array => [
+                new Line($accounts->system('opening', 'EUR', allowsNegative: true), -500),
+                new Line($accounts->of(actor('ann'), 'wallet', 'EUR'), 500),
+            ], [['key' => 'grant:ann', 'type' => 'grant']]);
+        } catch (IdempotencyConflict) {
+        }
+    });
+
+    expect(balanceOf('ann'))->toBe(500)
+        ->and(ImportedKey::query()->count())->toBe(0)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('keeps the chain in period order when postings race at a boundary', function () {
+    actor('ann');
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'seed');
+
+    inParallel(2, function (int $worker) {
+        if ($worker === 0) {
+            test()->travelTo(CarbonImmutable::parse('2026-02-01 00:00:00.01', 'UTC'));
+            DB::transaction(function () {
+                postGrant('ann', 5, 'february');
+                usleep(800_000);
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59.99', 'UTC'));
+        postGrant('ann', 5, 'january');
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe(3)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when writers wait for the head across a period boundary', function () {
+    actor('ann');
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'seed');
+    $midnight = microtime(true) + 0.6;
+
+    inParallel(3, function (int $worker) use ($midnight) {
+        if ($worker === 0) {
+            DB::transaction(function () {
+                LedgerHead::query()->lockForUpdate()->findOrFail('credit');
+                usleep(900_000);
+            });
+
+            return;
+        }
+
+        usleep(200_000);
+        CarbonImmutable::setTestNow(fn (): CarbonImmutable => CarbonImmutable::parse(microtime(true) < $midnight ? '2026-01-31 23:59:59' : '2026-02-01 00:00:01', 'UTC'));
+
+        // Inside a caller's transaction a deadlock isn't retried, so it would fail this worker.
+        DB::transaction(fn () => postGrant('ann', 5, "grant:{$worker}"));
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe(3)
         ->and(app(Verifier::class)->verify())->toBe([]);
 });
