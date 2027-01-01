@@ -14,6 +14,8 @@ use Ikidnapmyself\DoubleEntryLedger\Models\ImportedKey;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
+use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodClose;
+use Ikidnapmyself\DoubleEntryLedger\Periods\Periods;
 use Ikidnapmyself\DoubleEntryLedger\Postings\Importer;
 use Ikidnapmyself\DoubleEntryLedger\Postings\LedgerWriter;
 use Ikidnapmyself\DoubleEntryLedger\Postings\Posting;
@@ -366,3 +368,40 @@ it('does not deadlock when a slow clock catches up inside a transaction', functi
     expect(LedgerTransaction::query()->count())->toBe($replaces ? 4 : 5)
         ->and(app(Verifier::class)->verify())->toBe([]);
 })->with(['after a replacement' => [true], 'after a posting' => [false]]);
+
+it('does not deadlock after a transaction closes the period it locked its ledgers in', function (bool $postsBetween) {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+    actor('bob');
+    actor('carl');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    DB::transaction(fn () => app(Periods::class)->holding());
+
+    inParallel(2, function (int $worker) use ($postsBetween) {
+        if ($worker === 0) {
+            test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+            DB::transaction(function () use ($postsBetween) {
+                app(LedgerWriter::class)->lock('credit');
+                test()->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+                app(PeriodClose::class)->close(AccountingPeriod::query()->where('starts_on', '2026-01-01')->sole());
+                $postsBetween && postGrant('bob', 1, 'february');
+                usleep(1_500_000);
+                test()->travelTo(CarbonImmutable::parse('2026-03-01 00:00:01', 'UTC'));
+                postGrant('bob', 1, 'march clock');
+            });
+
+            return;
+        }
+
+        usleep(1_000_000);
+        test()->travelTo(CarbonImmutable::parse('2026-02-28 23:59:59', 'UTC'));
+        DB::transaction(fn () => postGrant('carl', 1, 'waits'));
+    });
+
+    $last = LedgerTransaction::query()->where('idempotency_key', 'march clock')->sole();
+
+    expect($last->period->starts_on->toDateString())->toBe('2026-02-01')
+        ->and($last->created_at->toDateString())->toBe('2026-02-28')
+        ->and(LedgerTransaction::query()->count())->toBe($postsBetween ? 4 : 3)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+})->with(['after a posting in the next one' => [true], 'straight away' => [false]]);

@@ -93,15 +93,25 @@ final class Periods
         $now = CarbonImmutable::now('UTC');
         $pin = self::$pinned[LedgerDatabase::connection()] ?? null;
 
-        if ($pin !== null) {
-            $period = AccountingPeriod::query()->whereKey($pin['period']->id)->sharedLock()->firstOrFail();
-
-            if ($period->status === PeriodStatus::Open) {
-                return [$period, self::covers($period, $now) ? $now : $pin['at']];
-            }
+        if ($pin === null) {
+            return [$this->holding($now), $now];
         }
 
-        return [$this->holding($now), $now];
+        $period = AccountingPeriod::query()->whereKey($pin['period']->id)->sharedLock()->firstOrFail();
+
+        if ($period->status === PeriodStatus::Open) {
+            return [$period, self::covers($period, $now) ? $now : $pin['at']];
+        }
+
+        // The transaction closed it itself. One period at a time, because a writer waiting for a head may hold any
+        // later one, and nobody else can hold one that this transaction closed.
+        while ($period->status === PeriodStatus::Closed && $period->ends_on !== null) {
+            $period = $this->holding($period->ends_on->addDay());
+        }
+
+        $now = $now->max($period->starts_on->startOfDay());
+
+        return [$period, $period->ends_on === null ? $now : $now->min($period->ends_on->endOfDay())];
     }
 
     /**

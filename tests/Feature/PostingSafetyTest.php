@@ -10,6 +10,7 @@ use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
 use Ikidnapmyself\DoubleEntryLedger\Models\AuditEntry;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
+use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodClose;
 use Ikidnapmyself\DoubleEntryLedger\Periods\Periods;
 use Ikidnapmyself\DoubleEntryLedger\Postings\LedgerWriter;
 use Ikidnapmyself\DoubleEntryLedger\Postings\Reversals;
@@ -326,3 +327,34 @@ it('keeps the clock of each posting in a transaction that replays history', func
         ->and(array_map(fn (LedgerTransaction $posting): string => $posting->period->starts_on->format('Y-m'), $postings))->toBe(['2026-01', '2026-02', '2026-04', '2026-01', '2026-02', '2026-04'])
         ->and(app(Verifier::class)->verify())->toBe([]);
 });
+
+it('steps to the next open period when a transaction closes the one it locked', function (string $clock, string $postedAt) {
+    $this->travelTo(CarbonImmutable::parse('2026-09-15 12:00', 'UTC'));
+    postGrant('ann', 5, 'september');
+
+    [$undone, $after] = DB::transaction(function () use ($clock): array {
+        app(LedgerWriter::class)->lock('credit');
+        $this->travelTo(CarbonImmutable::parse($clock, 'UTC'));
+        $close = fn () => app(PeriodClose::class)->close(AccountingPeriod::query()->where('starts_on', '2026-09-01')->sole());
+
+        try {
+            DB::transaction(function () use ($close) {
+                $close();
+                postGrant('ann', 5, 'nested');
+
+                throw new RuntimeException('stop');
+            });
+        } catch (RuntimeException) {
+        }
+
+        $undone = postGrant('ann', 5, 'undone');
+        $close();
+
+        return [$undone, postGrant('ann', 5, 'after')];
+    });
+
+    expect($undone->period->starts_on->toDateString())->toBe('2026-09-01')
+        ->and($after->period->starts_on->toDateString())->toBe('2026-10-01')
+        ->and($after->created_at->toDateTimeString())->toBe($postedAt)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+})->with(['a clock in it' => ['2026-10-07 12:00:00', '2026-10-07 12:00:00'], 'a clock past it' => ['2026-12-02 12:00:00', '2026-10-31 23:59:59']]);

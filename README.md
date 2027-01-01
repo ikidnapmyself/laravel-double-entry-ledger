@@ -113,7 +113,7 @@ DB::transaction(function () use ($writer, $owners, $account, $user, $posting) {
 });
 ```
 
-Everything after `lock()` goes into one period. If that period ends meanwhile, a later posting takes the time of the lock, or of the ledger's last posting if that's newer. Without `lock()`, each posting goes by the clock. Such a transaction can deadlock with another writer, at the end of a period or when it writes to several ledgers, and the database then rolls one of them back.
+Everything after `lock()` goes into one period. If that period ends meanwhile, a later posting takes the time of the lock, or of the ledger's last posting if that's newer. If the transaction closes the period itself, later postings go into the next one. Without `lock()`, each posting goes by the clock. Such a transaction can deadlock with another writer, at the end of a period or when it writes to several ledgers, and the database then rolls one of them back.
 
 A posting can override `ref()` to link a model, `actor()` to record who asked, and `reason()`.
 
