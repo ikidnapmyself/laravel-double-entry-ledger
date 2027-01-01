@@ -2,11 +2,13 @@
 
 All notable changes to this package are listed here. It follows [Semantic Versioning](https://semver.org).
 
-## 0.3.0 - unreleased
+## 0.3.0 - 2027-01-01
 
 ### Upgrading
 
-There's no migration, and existing rows and their hashes don't change. New postings use hash version 2, which 0.2.0 can't read, so **you can't go back to 0.2.0 after the first posting**.
+Composer's `^0.2` doesn't install this release, so require `^0.3`. Coming from 0.1.0, follow the 0.2.0 notes below as well.
+
+This release adds no migration, and existing rows and their hashes don't change. New postings use hash version 2, which 0.2.0 can't read, so **you can't go back to 0.2.0 after the first posting**.
 
 - Restart every server and queue worker within a day. A posting from 0.2.0 more than a day after a ledger's first version 2 posting fails verification for good.
 - If your app updates `ledger_accounts` itself, such as to erase or merge owners or to rename a morph type, use `AccountOwners::replace()` instead. A direct update now fails verification once the account has a version 2 posting.
