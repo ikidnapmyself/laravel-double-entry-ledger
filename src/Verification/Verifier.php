@@ -84,12 +84,13 @@ final class Verifier
             $periods = AccountingPeriod::query()->orderBy('starts_on')->get();
             $closeRecords = $this->closeRecords();
             $closedHeads = $this->closedHeads($periods, $closeRecords);
+            $replacements = $this->ownerReplacements();
 
             return [
                 ...$this->periods($periods),
-                ...$this->ledgerChains($since, $periods, $closedHeads),
+                ...$this->ledgerChains($since, $periods, $closedHeads, $replacements),
                 ...$this->auditChain($since, $closedHeads),
-                ...$this->accountOwners(),
+                ...$this->accountOwners($replacements),
                 ...$this->balances($since),
                 ...$this->overdrafts($since),
                 ...$this->closedPeriods($periods, $closeRecords),
@@ -141,14 +142,13 @@ final class Verifier
     /**
      * @param  Collection<int, AccountingPeriod>  $periods
      * @param  array<string, list<array<mixed>>>  $closedHeads
+     * @param  Collection<string, Collection<int, AuditEntry>>  $replacements
      * @return list<string>
      */
-    private function ledgerChains(?AccountingPeriod $since, Collection $periods, array $closedHeads): array
+    private function ledgerChains(?AccountingPeriod $since, Collection $periods, array $closedHeads, Collection $replacements): array
     {
         $failures = [];
         $periodStarts = $periods->mapWithKeys(fn (AccountingPeriod $period): array => [$period->id => $period->starts_on->toDateString()]);
-
-        $replacements = $this->ownerReplacements();
 
         foreach ($this->chains() as $name) {
             $oldVersionsEnd = $this->oldVersionsEnd($name);
@@ -278,26 +278,32 @@ final class Verifier
      * Each recorded replacement starts at the identity the one before it left, and the last one left the account as
      * it is now.
      *
+     * @param  Collection<string, Collection<int, AuditEntry>>  $replacements
      * @return list<string>
      */
-    private function accountOwners(): array
+    private function accountOwners(Collection $replacements): array
     {
         $failures = [];
 
-        foreach ($this->ownerReplacements() as $id => $records) {
-            $account = LedgerAccount::query()->find($id);
-            $identity = null;
+        foreach ($replacements->chunk(1000) as $chunk) {
+            $accounts = LedgerAccount::query()->whereIn('id', $chunk->keys()->all())->get()->keyBy('id');
 
-            foreach ($records as $record) {
-                if ($identity !== null && ($record->payload['from'] ?? null) !== $identity) {
-                    $failures[] = "Account {$this->accountName($id)}: its recorded owner replacements don't follow one another.";
+            foreach ($chunk as $id => $records) {
+                $account = $accounts->get($id);
+                $name = $account === null ? $id : "{$account->code}/{$account->owner_key}/{$account->currency}";
+                $identity = null;
+
+                foreach ($records as $record) {
+                    if ($identity !== null && ($record->payload['from'] ?? null) !== $identity) {
+                        $failures[] = "Account {$name}: its recorded owner replacements don't follow one another.";
+                    }
+
+                    $identity = $record->payload['to'] ?? '';
                 }
 
-                $identity = $record->payload['to'] ?? '';
-            }
-
-            if ($account?->identity() !== $identity) {
-                $failures[] = "Account {$this->accountName($id)}: differs from its last recorded owner replacement.";
+                if ($account?->identity() !== $identity) {
+                    $failures[] = "Account {$name}: differs from its last recorded owner replacement.";
+                }
             }
         }
 

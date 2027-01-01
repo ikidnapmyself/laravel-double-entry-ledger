@@ -47,11 +47,19 @@ final class AccountOwners
                 throw new InvalidArgumentException("System account {$account->code} has no owner to replace.");
             }
 
-            if ($account->owner_key === $ownerKey) {
+            $from = $account->identity();
+            $account->fill([
+                'owner_key' => $ownerKey,
+                'owner_type' => $owner instanceof Model ? $owner->getMorphClass() : null,
+                'owner_id' => $owner instanceof Model ? Audit::key($owner) : null,
+            ]);
+
+            if ($account->identity() === $from) {
                 return $account;
             }
 
             $taken = LedgerAccount::query()
+                ->whereKeyNot($account->id)
                 ->where('ledger', $account->ledger)
                 ->where('code', $account->code)
                 ->where('owner_key', $ownerKey)
@@ -62,12 +70,7 @@ final class AccountOwners
                 throw new OwnerConflict("{$ownerKey} already has a {$account->code} account in {$account->currency}. Post a transfer instead.");
             }
 
-            $from = $account->identity();
-            $account->update([
-                'owner_key' => $ownerKey,
-                'owner_type' => $owner instanceof Model ? $owner->getMorphClass() : null,
-                'owner_id' => $owner instanceof Model ? Audit::key($owner) : null,
-            ]);
+            $account->save();
 
             // The digests, not the keys, so an erased owner's key doesn't stay behind in the audit log.
             $this->audit->record(self::ACTION, $account, $reason, $actor, ['seq' => $head->seq, 'from' => $from, 'to' => $account->identity()]);

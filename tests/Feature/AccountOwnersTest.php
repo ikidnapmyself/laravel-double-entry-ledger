@@ -152,3 +152,51 @@ it('accepts version 1 postings for a day after the first version 2 one, for serv
     postGrant('ann', 100, 'd');
     expect(app(Verifier::class)->verify())->toBe(['credit seq 3: hashed with version 1 after the ledger moved to version 2.']);
 });
+
+it('unlinks a model when its key is kept as a plain one, and links it again', function () {
+    postGrant('ann', 500, 'a');
+    $key = ownerKey('ann');
+    $unlinked = app(AccountOwners::class)->replace(walletOf('ann'), $key, 'unlink');
+
+    expect([$unlinked->owner_key, $unlinked->owner_type, $unlinked->owner_id])->toBe([$key, null, null])
+        ->and(AuditEntry::query()->count())->toBe(1)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+
+    $linked = app(AccountOwners::class)->replace($unlinked, actor('ann'), 'link');
+
+    expect($linked->owner->is(actor('ann')))->toBeTrue()
+        ->and(AuditEntry::query()->count())->toBe(2)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not cover up an owner changed behind the model', function () {
+    postGrant('ann', 500, 'a');
+    DB::table('ledger_accounts')->where('id', walletOf('ann')->id)->update(['owner_id' => '999']);
+    app(AccountOwners::class)->replace(walletOf('ann'), actor('ann'), 'repair');
+
+    expect(app(Verifier::class)->verify())->toContain('credit seq 1: hash does not match its contents.');
+});
+
+it('verifies with the same number of queries however many owners were replaced', function () {
+    foreach (['ann', 'bob', 'carl', 'dora'] as $name) {
+        postGrant($name, 100, $name);
+    }
+
+    $queries = function (): int {
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        expect(app(Verifier::class)->verify())->toBe([]);
+        DB::disableQueryLog();
+
+        return count(DB::getQueryLog());
+    };
+
+    app(AccountOwners::class)->replace(walletOf('ann'), 'erased:ann', 'erasure request');
+    $one = $queries();
+
+    foreach (['bob', 'carl', 'dora'] as $name) {
+        app(AccountOwners::class)->replace(walletOf($name), "erased:{$name}", 'erasure request');
+    }
+
+    expect($queries())->toBe($one);
+});
