@@ -8,6 +8,7 @@ use Ikidnapmyself\DoubleEntryLedger\Database\LedgerDatabase;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\OwnerConflict;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
+use Ikidnapmyself\DoubleEntryLedger\Periods\Periods;
 use Ikidnapmyself\DoubleEntryLedger\Postings\LedgerWriter;
 use Illuminate\Database\Eloquent\Model;
 use InvalidArgumentException;
@@ -20,7 +21,7 @@ final class AccountOwners
 {
     public const ACTION = 'account.owner_replaced';
 
-    public function __construct(private Ledgers $ledgers, private Audit $audit) {}
+    public function __construct(private Ledgers $ledgers, private Periods $periods, private Audit $audit) {}
 
     /**
      * @param  Model|string  $owner  the new owner, or a key of your own that points at no model
@@ -38,7 +39,9 @@ final class AccountOwners
         }
 
         return LedgerDatabase::connection()->transaction(function () use ($account, $owner, $ownerKey, $reason, $actor): LedgerAccount {
-            // The head comes before the account, as in a posting, and no posting lands while the owner changes.
+            // Period, head, account: the order of a posting, so a caller can do both in one transaction. No posting
+            // lands while the owner changes.
+            $this->periods->holding();
             $this->ledgers->ensureHead($account->ledger);
             $head = LedgerHead::query()->lockForUpdate()->findOrFail($account->ledger);
             $account = LedgerAccount::query()->lockForUpdate()->findOrFail($account->id);
@@ -58,15 +61,17 @@ final class AccountOwners
                 return $account;
             }
 
+            // A locking read sees an owner assigned while this waited for the head. MySQL's plain reads don't.
             $taken = LedgerAccount::query()
                 ->whereKeyNot($account->id)
                 ->where('ledger', $account->ledger)
                 ->where('code', $account->code)
                 ->where('owner_key', $ownerKey)
                 ->where('currency', $account->currency)
-                ->exists();
+                ->lockForUpdate()
+                ->first();
 
-            if ($taken) {
+            if ($taken !== null) {
                 throw new OwnerConflict("{$ownerKey} already has a {$account->code} account in {$account->currency}. Post a transfer instead.");
             }
 

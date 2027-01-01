@@ -7,7 +7,9 @@ use Ikidnapmyself\DoubleEntryLedger\Accounts\Line;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\AlreadyReversed;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\IdempotencyConflict;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\InsufficientBalance;
+use Ikidnapmyself\DoubleEntryLedger\Exceptions\OwnerConflict;
 use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
+use Ikidnapmyself\DoubleEntryLedger\Models\AuditEntry;
 use Ikidnapmyself\DoubleEntryLedger\Models\ImportedKey;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
@@ -217,5 +219,56 @@ it('keeps every hash valid while an owner is replaced between postings', functio
 
     expect($account->refresh()->owner_key)->toBe('merged:9')
         ->and($account->cached_balance)->toBe(150)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when an owner is replaced and posted to in one transaction across a period boundary', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'seed');
+    actor('bob');
+    actor('carl');
+
+    inParallel(2, function (int $worker) {
+        if ($worker === 0) {
+            test()->travelTo(CarbonImmutable::parse('2026-02-01 00:00:01', 'UTC'));
+            DB::transaction(function () {
+                app(AccountOwners::class)->replace(LedgerAccount::query()->where('owner_key', ownerKey('ann'))->sole(), actor('bob'), 'merged');
+                usleep(800_000);
+                postGrant('bob', 5, 'february');
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+        DB::transaction(fn () => postGrant('carl', 5, 'january'));
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe(3)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('refuses an owner that another replacement takes while this one waits', function () {
+    postGrant('ann', 1, 'a');
+    postGrant('bob', 1, 'b');
+
+    inParallel(2, function (int $worker) {
+        $account = LedgerAccount::query()->where('owner_key', ownerKey($worker === 0 ? 'ann' : 'bob'))->sole();
+
+        if ($worker === 0) {
+            DB::transaction(function () use ($account) {
+                app(AccountOwners::class)->replace($account, 'merged:1', 'merge');
+                usleep(800_000);
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        expect(fn () => app(AccountOwners::class)->replace($account, 'merged:1', 'merge'))->toThrow(OwnerConflict::class);
+    });
+
+    expect(AuditEntry::query()->count())->toBe(1)
         ->and(app(Verifier::class)->verify())->toBe([]);
 });

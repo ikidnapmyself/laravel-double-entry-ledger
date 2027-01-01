@@ -200,3 +200,55 @@ it('verifies with the same number of queries however many owners were replaced',
 
     expect($queries())->toBe($one);
 });
+
+it('checks replacements recorded before the last close against the audit chain', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-09-15 12:00', 'UTC'));
+    postGrant('ann', 500, 'sept');
+    app(AccountOwners::class)->replace(walletOf('ann'), actor('bob'), 'merged');
+    $this->travelTo(CarbonImmutable::parse('2026-10-07 12:00', 'UTC'));
+    $this->artisan('ledger:close-period')->assertSuccessful();
+    $posting = postSpend('bob', 100);
+    expect(app(Verifier::class)->verifySinceLastClose())->toBe([]);
+
+    $account = walletOf('bob');
+    $from = $account->identity();
+    $account->fill(['owner_key' => ownerKey('carl'), 'owner_id' => (string) actor('carl')->id]);
+    DB::table('ledger_accounts')->where('id', $account->id)->update($account->only('owner_key', 'owner_id'));
+    DB::table('ledger_audit_log')->where('action', AccountOwners::ACTION)->update(['payload' => json_encode(['seq' => $posting->seq, 'from' => $from, 'to' => $account->identity()])]);
+
+    expect(app(Verifier::class)->verifySinceLastClose())->toBe(['audit seq 1: hash does not match its contents.']);
+});
+
+it('refuses a version 1 posting backdated into the day after the first version 2 one', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-09-15 12:00', 'UTC'));
+    postGrant('ann', 500, 'a');
+    $this->travelTo(CarbonImmutable::parse('2026-09-20 12:00', 'UTC'));
+    postGrant('ann', 100, 'b');
+    $backdated = postGrant('ann', 100, 'c');
+    DB::table('ledger_transactions')->where('id', $backdated->id)->update(['created_at' => '2026-09-16 11:00:00.000000']);
+    asVersionOne(after: 2);
+
+    expect(app(Verifier::class)->verify())->toBe(['credit seq 3: hashed with version 1 after the ledger moved to version 2.']);
+});
+
+it('reports a replacement record with values of the wrong type instead of stopping', function (array $change) {
+    postGrant('ann', 500, 'a');
+    app(AccountOwners::class)->replace(walletOf('ann'), 'erased:1', 'erasure request');
+    $record = AuditEntry::query()->sole();
+    DB::table('ledger_audit_log')->where('id', $record->id)->update(['payload' => json_encode([...$record->payload, ...$change])]);
+
+    expect(app(Verifier::class)->verify())->toContain('audit seq 1: hash does not match its contents.')
+        ->and(AuditEntry::query()->where('action', 'ledger.verification_failed')->exists())->toBeTrue();
+})->with([
+    'from' => [['from' => ['x']]],
+    'to' => [['to' => ['x']]],
+    'seq' => [['seq' => ['x']]],
+]);
+
+it('reports a replacement record that names no account', function (?string $subject) {
+    postGrant('ann', 500, 'a');
+    app(AccountOwners::class)->replace(walletOf('ann'), 'erased:1', 'erasure request');
+    DB::table('ledger_audit_log')->update(['subject_id' => $subject]);
+
+    expect(app(Verifier::class)->verify())->toContain('audit seq 1: hash does not match its contents.');
+})->with(['none' => [null], 'not a uuid' => ['x']]);

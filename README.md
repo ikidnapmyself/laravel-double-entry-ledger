@@ -233,7 +233,7 @@ sodium_crypto_sign_verify_detached(base64_decode($head['signature']), $message, 
 - accounts against the owner, code, currency and negative balance rule their postings were hashed with, following every recorded owner replacement;
 - imported idempotency keys against the digest in their import's hashed metadata.
 
-On a long history, `ledger:verify --since-last-close` and `Verifier::verifySinceLastClose()` start each chain at the head the last closed period stored, and each balance at that period's checkpoint. They check that the stored head still matches its row, and recompute everything after it. History before the close isn't recomputed, so keep running the full verify now and then. Without a closed period, both run the full verify.
+On a long history, `ledger:verify --since-last-close` and `Verifier::verifySinceLastClose()` start each chain at the head the last closed period stored, and each balance at that period's checkpoint. They check that the stored head still matches its row, and recompute everything after it. If an owner was replaced before the close, the audit chain is recomputed from the first replacement on. Other history before the close isn't, so keep running the full verify now and then. Without a closed period, both run the full verify.
 
 Failures come back as a list of sentences, are logged as critical, and are written to the audit log when it still accepts writes.
 
@@ -241,7 +241,7 @@ Failures come back as a list of sentences, are logged as critical, and are writt
 
 Rows are permanent, so each transaction stores the version of the layout it was hashed with in `hash_version`. If the layout changes in a later release, new transactions get the next version and the verifier still checks older ones with theirs. The version belongs to the package: every app on one release writes the same one.
 
-This release writes version 2 for transactions and version 1 for the audit log. Version 2 adds each account's identity to its entry. Version 1 postings don't cover who owns their accounts, so an account is protected from its first version 2 posting on. A version 1 posting more than a day after a ledger's first version 2 one fails verification. The day leaves room for servers and queue workers that are still on the earlier release during a deploy.
+This release writes version 2 for transactions and version 1 for the audit log. Version 2 adds each account's identity to its entry. Version 1 postings don't cover who owns their accounts, so an account is protected from its first version 2 posting on. Once a ledger has a posting made more than a day after its first version 2 one, every version 1 posting from there on fails verification, whatever time it claims. The day leaves room for servers and queue workers that are still on the earlier release during a deploy.
 
 Entries are sorted by account, amount and `overdraws`, so two entries that differ only in that flag always hash in the same order.
 
