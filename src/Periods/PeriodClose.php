@@ -125,7 +125,7 @@ final class PeriodClose
             throw new LogicException('Close earlier periods first.');
         }
 
-        if ($this->signer->requiredFor($period->starts_on) && ! $this->signer->canSign()) {
+        if ($this->signer->requiredFor($period->ends_on) && ! $this->signer->canSign()) {
             throw new SigningKeyMissing("{$period->label()} must be signed. Set ledger.signing.secret_key on the host that closes periods.");
         }
     }

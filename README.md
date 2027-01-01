@@ -178,7 +178,7 @@ Put the secret key in `LEDGER_SIGNING_SECRET_KEY`. Every close then signs the pe
 
 Each closed period stores the ID of the key that signed it, and the ID is part of the signed message. To rotate, put the new secret key in `LEDGER_SIGNING_SECRET_KEY`, and the old public key in `LEDGER_SIGNING_TRUSTED_PUBLIC_KEYS`, which takes a comma-separated list. Earlier periods then verify against the old key, and new closes sign with the new one. A period signed by a key that's no longer trusted fails verification.
 
-Once a key is configured, every closed period must be signed, so a signature removed from the database fails verification. If periods closed before you had a key, name the first one that was signed by its start date:
+Once a key is configured, every closed period must be signed, so a signature removed from the database fails verification. If periods closed before you had a key, name the first one that was signed by its start date. Every period that ends on or after that date must then be signed:
 
 ```dotenv
 LEDGER_SIGNING_REQUIRED_FROM=2027-01-01

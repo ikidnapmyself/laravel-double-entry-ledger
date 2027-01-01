@@ -500,6 +500,12 @@ final class Verifier
                 $failures[] = "{$label}: closed without a close time.";
             }
 
+            foreach ((array) ($period->heads ?? []) as $chain => $head) {
+                if (! self::isHead($head)) {
+                    $failures[] = "{$label}: its head of {$chain} isn't valid.";
+                }
+            }
+
             if ($record === null) {
                 $failures[] = "{$label}: no close record.";
             } else {
@@ -524,7 +530,7 @@ final class Verifier
                 } elseif (! $this->signer->verify(SignedHead::of($period, null)->message(), $period->signature, $period->signing_key_id)) {
                     $failures[] = "{$label}: signature does not match its heads.";
                 }
-            } elseif ($this->signer->requiredFor($period->starts_on)) {
+            } elseif ($this->signer->requiredFor($period->ends_on)) {
                 $failures[] = "{$label}: not signed. If it closed before you had a key, set ledger.signing.required_from to the first period that was signed.";
             }
         }
@@ -746,6 +752,13 @@ final class Verifier
         }
 
         return $failures;
+    }
+
+    private static function isHead(mixed $head): bool
+    {
+        return is_array($head)
+            && is_int($head['seq'] ?? null) && $head['seq'] >= 0
+            && is_string($head['hash'] ?? null) && preg_match('/^[0-9a-f]{64}$/D', $head['hash']) === 1;
     }
 
     /**

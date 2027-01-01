@@ -265,7 +265,7 @@ it('finds a changed head of a ledger that was empty at the close', function (mix
     DB::table('ledger_audit_log')->where('id', $record->id)->update(['payload' => json_encode(['heads' => $heads] + $record->payload)]);
     rewriteAudit();
 
-    expect(app(Verifier::class)->verify())->toBe(["cost: a published head at seq 0 isn't the ledger's genesis."]);
+    expect(app(Verifier::class)->verify())->toContain("cost: a published head at seq 0 isn't the ledger's genesis.");
 })->with(['another hash' => [str_repeat('a', 64)], 'no hash' => [null], 'not a hash' => [['x']]]);
 
 it('accepts a genesis that was set while the ledger was still empty', function () {
@@ -279,3 +279,27 @@ it('accepts a genesis that was set while the ledger was still empty', function (
     expect(app(Verifier::class)->verify())->toBe([])
         ->and(app(Verifier::class)->verifySinceLastClose())->toBe([]);
 });
+
+it('finds a signature stripped from a period whose start was moved before the first signed one', function () {
+    config(['ledger.signing.required_from' => '2026-09-01']);
+    $period = signedSeptember();
+    DB::table('ledger_periods')->where('id', $period->id)->update(['starts_on' => '2026-08-01', 'signature' => null, 'signing_key_id' => null]);
+    DB::table('ledger_audit_log')->where('action', PeriodClose::ACTION)->update(['payload' => json_encode(['heads' => $period->heads, 'signature' => null, 'key_id' => null])]);
+    rewriteAudit();
+
+    expect(implode(' ', app(Verifier::class)->verify()))->toContain('Period 2026-08-01: not signed.')
+        ->and(implode(' ', app(Verifier::class)->verifySinceLastClose()))->toContain('Period 2026-08-01: not signed.');
+});
+
+it('finds a head without a valid seq in a period and its close record', function (array $head) {
+    config(['ledger.signing.secret_key' => null]);
+    $period = signedSeptember();
+    $heads = ['cost' => $head + $period->heads['cost']] + $period->heads;
+    DB::table('ledger_periods')->where('id', $period->id)->update(['heads' => json_encode($heads)]);
+    $record = AuditEntry::query()->where('action', PeriodClose::ACTION)->sole();
+    DB::table('ledger_audit_log')->where('id', $record->id)->update(['payload' => json_encode(['heads' => $heads] + $record->payload)]);
+    rewriteAudit();
+
+    expect(app(Verifier::class)->verify())->toContain("Period 2026-09-01: its head of cost isn't valid.")
+        ->and(app(Verifier::class)->verifySinceLastClose())->toContain("Period 2026-09-01: its head of cost isn't valid.");
+})->with(['none' => [['seq' => null]], 'negative' => [['seq' => -1]], 'a string' => [['seq' => '0']], 'a list' => [['seq' => ['x']]]]);
