@@ -1,6 +1,7 @@
 <?php
 
 use Carbon\CarbonImmutable;
+use Ikidnapmyself\DoubleEntryLedger\Accounts\AccountOwners;
 use Ikidnapmyself\DoubleEntryLedger\Accounts\Accounts;
 use Ikidnapmyself\DoubleEntryLedger\Accounts\Line;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\AlreadyReversed;
@@ -8,10 +9,12 @@ use Ikidnapmyself\DoubleEntryLedger\Exceptions\IdempotencyConflict;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\InsufficientBalance;
 use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
 use Ikidnapmyself\DoubleEntryLedger\Models\ImportedKey;
+use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
 use Ikidnapmyself\DoubleEntryLedger\Postings\Importer;
 use Ikidnapmyself\DoubleEntryLedger\Postings\LedgerWriter;
+use Ikidnapmyself\DoubleEntryLedger\Postings\Posting;
 use Ikidnapmyself\DoubleEntryLedger\Postings\Reversals;
 use Ikidnapmyself\DoubleEntryLedger\Tests\Support\FakePosting;
 use Ikidnapmyself\DoubleEntryLedger\Verification\Verifier;
@@ -168,5 +171,51 @@ it('does not deadlock when writers wait for the head across a period boundary', 
     });
 
     expect(LedgerTransaction::query()->count())->toBe(3)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('keeps every hash valid while an owner is replaced between postings', function () {
+    postGrant('ann', 100, 'first');
+    $account = LedgerAccount::query()->where('owner_key', ownerKey('ann'))->sole();
+    actor('bob');
+
+    inParallel(6, function (int $worker) use ($account) {
+        for ($i = 0; $i < 10; $i++) {
+            if ($worker === 0) {
+                app(AccountOwners::class)->replace($account, "merged:{$i}", 'merge');
+            } else {
+                app(LedgerWriter::class)->post(new class("{$worker}:{$i}", $account->id) extends Posting
+                {
+                    public function __construct(private string $key, private string $account) {}
+
+                    public function ledger(): string
+                    {
+                        return 'credit';
+                    }
+
+                    public function type(): string
+                    {
+                        return 'grant';
+                    }
+
+                    public function idempotencyKey(): string
+                    {
+                        return $this->key;
+                    }
+
+                    public function lines(Accounts $accounts): array
+                    {
+                        return [
+                            new Line($accounts->system('system.issuance', 'EUR', allowsNegative: true), -1),
+                            new Line($accounts->locked($this->account), 1),
+                        ];
+                    }
+                });
+            }
+        }
+    });
+
+    expect($account->refresh()->owner_key)->toBe('merged:9')
+        ->and($account->cached_balance)->toBe(150)
         ->and(app(Verifier::class)->verify())->toBe([]);
 });

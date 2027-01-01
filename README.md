@@ -116,6 +116,19 @@ Each refusal is its own exception under `Ikidnapmyself\DoubleEntryLedger\Excepti
 
 `Wallet` builds the debit side of a posting from one account: `spend()` refuses to take it below 0, and `charge()` takes the full amount and marks the line as an overdraw.
 
+### Replacing an owner
+
+Every posting hashes its accounts' ledger, code, owner, currency and negative balance rule, so an edit to an account in the database fails verification. To give an account to another model, or to erase who owned it, use `AccountOwners`:
+
+```php
+use Ikidnapmyself\DoubleEntryLedger\Accounts\AccountOwners;
+
+app(AccountOwners::class)->replace($account, $otherUser, 'merged accounts', $admin);
+app(AccountOwners::class)->replace($account, 'erased:8f2c', 'erasure request', $admin); // a key of your own, no model
+```
+
+It records the reason, the actor and a digest of the account before and after in the audit log. The old owner's key isn't in that record, but someone who guesses the key can confirm it against the digest, and your postings may still name the owner in their reference, actor or idempotency key. Changing an owner's morph type in the database counts as a replacement too. An owner that already holds the same code and currency throws `OwnerConflict`.
+
 ## Reading balances
 
 `Balances` reads an account by ledger, code, currency and owner, and never creates one. Leave the owner out for a system account.
@@ -217,6 +230,7 @@ sodium_crypto_sign_verify_detached(base64_decode($head['signature']), $message, 
 - cached balances against the entries, and each ledger at zero per currency;
 - each ledger replayed in order: no transaction takes an account below 0, or further below, unless the account allows it or its lines overdraw;
 - closed periods: one close record each, signature and signing key, balance checkpoints and published heads, and nothing written into them after the close, whatever time it claims. A period with a close record must still be closed;
+- accounts against the owner, code, currency and negative balance rule their postings were hashed with, following every recorded owner replacement;
 - imported idempotency keys against the digest in their import's hashed metadata.
 
 On a long history, `ledger:verify --since-last-close` and `Verifier::verifySinceLastClose()` start each chain at the head the last closed period stored, and each balance at that period's checkpoint. They check that the stored head still matches its row, and recompute everything after it. History before the close isn't recomputed, so keep running the full verify now and then. Without a closed period, both run the full verify.
@@ -227,13 +241,15 @@ Failures come back as a list of sentences, are logged as critical, and are writt
 
 Rows are permanent, so each transaction stores the version of the layout it was hashed with in `hash_version`. If the layout changes in a later release, new transactions get the next version and the verifier still checks older ones with theirs. The version belongs to the package: every app on one release writes the same one.
 
-This release writes version 1 for transactions and for the audit log. Entries are sorted by account, amount and `overdraws`, so two entries that differ only in that flag always hash in the same order.
+This release writes version 2 for transactions and version 1 for the audit log. Version 2 adds each account's identity to its entry. Version 1 postings don't cover who owns their accounts, so an account is protected from its first version 2 posting on. A version 1 posting more than a day after a ledger's first version 2 one fails verification. The day leaves room for servers and queue workers that are still on the earlier release during a deploy.
 
-To recompute a version 1 hash outside PHP, take the SHA-256 of `prev_hash` followed by this object as JSON, with keys sorted at every depth, no whitespace, and slashes and Unicode unescaped:
+Entries are sorted by account, amount and `overdraws`, so two entries that differ only in that flag always hash in the same order.
+
+To recompute a hash outside PHP, take the SHA-256 of `prev_hash` followed by this object as JSON, with keys sorted at every depth, no whitespace, and slashes and Unicode unescaped:
 
 - `v`, `ledger`, `seq`, `type`, `idempotency_key`, `period_id`, `ref_type`, `ref_id`, `reverses_id`, `reason`, `actor_type`, `actor_id`, `metadata` and `fingerprint`, with `null` for an empty column. `v` is `hash_version`;
 - `created_at` in UTC to the microsecond, such as `2026-12-28T17:45:13.000000`;
-- `entries`, a list of `account` (the account's id), `amount` and `overdraws` (a boolean), in the order above.
+- `entries`, a list of `account` (the account's id), `amount` and `overdraws` (a boolean), in the order above. In version 2 each also has `identity`: the SHA-256 of an object with the account's `ledger`, `code`, `owner_key`, `owner_type`, `owner_id`, `currency` and `allows_negative` (a boolean), written as JSON the same way. If the account's owner was replaced later, use the `from` of the first `account.owner_replaced` audit record whose `seq` is at or above the posting's.
 
 ## Exchange rates
 

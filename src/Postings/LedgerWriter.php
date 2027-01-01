@@ -125,7 +125,7 @@ final class LedgerWriter
                 'created_at' => $now,
             ]);
             $transaction->hash = Chain::hash($head->hash, $transaction->canonical(array_map(
-                fn (Line $line): array => ['account' => $line->account->id, 'amount' => $line->amount, 'overdraws' => $line->overdraws],
+                fn (Line $line): array => ['account' => $line->account->id, 'amount' => $line->amount, 'overdraws' => $line->overdraws, 'identity' => $line->account->identity()],
                 $lines,
             )));
             $transaction->save();

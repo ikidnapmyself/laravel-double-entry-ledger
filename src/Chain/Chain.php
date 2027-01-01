@@ -9,9 +9,14 @@ final class Chain
     public const AUDIT = 'audit';
 
     /**
-     * The canonical form new transactions and audit rows are hashed with.
+     * The canonical form new transactions are hashed with.
      */
-    public const VERSION = 1;
+    public const VERSION = 2;
+
+    /**
+     * The canonical form new audit rows are hashed with.
+     */
+    public const AUDIT_VERSION = 1;
 
     /**
      * @param  array<string, mixed>  $canonical

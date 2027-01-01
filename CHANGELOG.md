@@ -6,6 +6,12 @@ All notable changes to this package are listed here. It follows [Semantic Versio
 
 ### Upgrading
 
+There's no migration, and existing rows and their hashes don't change. New postings use hash version 2, which 0.2.0 can't read, so **you can't go back to 0.2.0 after the first posting**.
+
+- Restart every server and queue worker within a day. A posting from 0.2.0 more than a day after a ledger's first version 2 posting fails verification for good.
+- If your app updates `ledger_accounts` itself, such as to erase or merge owners or to rename a morph type, use `AccountOwners::replace()` instead. A direct update now fails verification once the account has a version 2 posting.
+- Accounts are protected from their first version 2 posting on. Changes made before it can't be detected.
+
 Run `ledger:verify` right after the upgrade and before the next close, because it now reports things it used to miss. These setups need a change:
 
 - If you have a signing key and some periods closed before you did, set `LEDGER_SIGNING_REQUIRED_FROM` to the start date of the first signed period. Without it, those periods fail verification and nothing closes. If you published the config, add `signing.required_from` to it.
@@ -14,8 +20,14 @@ Run `ledger:verify` right after the upgrade and before the next close, because i
 - Bulk updates and deletes through the append-only models throw `AppendOnlyViolation`.
 - If you check anchored files as the README showed, use a copy of the public key from outside the file.
 
+### Added
+
+- `AccountOwners::replace()` gives an account another owner and records it in the audit log.
+- `signing.required_from` names the first period that must be signed.
+
 ### Fixed
 
+- An account's owner, code, currency or negative balance rule could be changed in the database without the verifier noticing. Postings now hash them.
 - A closed period set back to open in the database could be rewritten, closed and signed again. The verifier now compares every period with its close record, and a period closes only once.
 - A transaction added to a closed period with a backdated time went unnoticed.
 - A signature removed from a period and its close record went unnoticed, even with a key configured.

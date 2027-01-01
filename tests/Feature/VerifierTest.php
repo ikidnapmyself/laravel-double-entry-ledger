@@ -8,7 +8,6 @@ use Ikidnapmyself\DoubleEntryLedger\Tests\Support\FakePosting;
 use Ikidnapmyself\DoubleEntryLedger\Verification\Verifier;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 
 it('passes a healthy ledger', function () {
     postGrant('ann', 500, 'a');
@@ -166,14 +165,6 @@ it('walks past an audit head moved back to an earlier entry', function () {
 
     expect(app(Verifier::class)->verify())->toContain('audit: head does not match the chain.');
     $this->artisan('ledger:verify')->assertFailed();
-});
-
-it('still verifies after an owner key is replaced', function () {
-    postGrant('ann', 100, 'a');
-
-    LedgerAccount::query()->where('owner_key', ownerKey('ann'))->update(['owner_key' => 'closed:'.Str::random(16)]);
-
-    expect(app(Verifier::class)->verify())->toBe([]);
 });
 
 it('finds a changed audit entry', function () {

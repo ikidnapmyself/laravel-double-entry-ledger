@@ -3,6 +3,7 @@
 namespace Ikidnapmyself\DoubleEntryLedger\Models;
 
 use Carbon\CarbonImmutable;
+use Ikidnapmyself\DoubleEntryLedger\Chain\Chain;
 use Ikidnapmyself\DoubleEntryLedger\Database\UtcDateTime;
 use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\LedgerTable;
 use Ikidnapmyself\DoubleEntryLedger\Models\Concerns\NormalizesTimestamps;
@@ -52,6 +53,22 @@ class LedgerAccount extends Model
     public function entries(): HasMany
     {
         return $this->hasMany(LedgerEntry::class, 'account_id');
+    }
+
+    /**
+     * A digest of who the account belongs to and its rules, hashed with every posting that touches it.
+     */
+    public function identity(): string
+    {
+        return hash('sha256', Chain::encode([
+            'ledger' => $this->ledger,
+            'code' => $this->code,
+            'owner_key' => $this->owner_key,
+            'owner_type' => $this->owner_type,
+            'owner_id' => $this->owner_id,
+            'currency' => $this->currency,
+            'allows_negative' => $this->allows_negative,
+        ]));
     }
 
     public function freshTimestamp(): Carbon

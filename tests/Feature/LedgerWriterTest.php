@@ -234,16 +234,16 @@ it('refuses to take an overdrawn wallet further down without an overdraw', funct
 
 it('hashes lines that differ only in their overdraw flag the same in any order', function () {
     $transaction = new LedgerTransaction(['ledger' => 'credit', 'seq' => 1, 'hash_version' => Chain::VERSION, 'created_at' => now()]);
-    $plain = ['account' => 'a', 'amount' => -5, 'overdraws' => false];
-    $overdraw = ['account' => 'a', 'amount' => -5, 'overdraws' => true];
+    $plain = ['account' => 'a', 'amount' => -5, 'overdraws' => false, 'identity' => 'x'];
+    $overdraw = ['account' => 'a', 'amount' => -5, 'overdraws' => true, 'identity' => 'x'];
 
     expect($transaction->canonical([$plain, $overdraw]))->toBe($transaction->canonical([$overdraw, $plain]))
-        ->and($transaction->canonical([$plain, $overdraw])['v'])->toBe(1);
+        ->and($transaction->canonical([$plain, $overdraw])['v'])->toBe(2);
 });
 
 it('refuses to hash a transaction with an unknown hash version', function () {
-    (new LedgerTransaction(['ledger' => 'credit', 'seq' => 1, 'hash_version' => 2, 'created_at' => now()]))->canonical([]);
-})->throws(LogicException::class, 'Unknown hash version 2.');
+    (new LedgerTransaction(['ledger' => 'credit', 'seq' => 1, 'hash_version' => 3, 'created_at' => now()]))->canonical([]);
+})->throws(LogicException::class, 'Unknown hash version 3.');
 
 it('refuses postings into a closed period', function () {
     app(Periods::class)->current()->update(['status' => PeriodStatus::Closed]);

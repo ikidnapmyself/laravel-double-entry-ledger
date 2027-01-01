@@ -2,6 +2,8 @@
 
 namespace Ikidnapmyself\DoubleEntryLedger\Verification;
 
+use Carbon\CarbonImmutable;
+use Ikidnapmyself\DoubleEntryLedger\Accounts\AccountOwners;
 use Ikidnapmyself\DoubleEntryLedger\Audit\Audit;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Chain;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Ledgers;
@@ -83,6 +85,7 @@ final class Verifier
                 ...$this->periods(),
                 ...$this->ledgerChains($since),
                 ...$this->auditChain($since),
+                ...$this->accountOwners(),
                 ...$this->balances($since),
                 ...$this->overdrafts($since),
                 ...$this->closedPeriods(),
@@ -138,7 +141,10 @@ final class Verifier
         $failures = [];
         $periodStarts = AccountingPeriod::query()->get()->mapWithKeys(fn (AccountingPeriod $period): array => [$period->id => $period->starts_on->toDateString()]);
 
+        $replacements = $this->ownerReplacements();
+
         foreach ($this->chains() as $name) {
+            $oldVersionsEnd = $this->oldVersionsEnd($name);
             $head = LedgerHead::query()->find($name);
             $publishedHeads = $this->publishedHeads($name);
             $lastSeqs = $this->lastSeqs($name);
@@ -174,8 +180,12 @@ final class Verifier
 
                 if (! $transaction->knowsHashVersion()) {
                     $failures[] = "{$name} seq {$transaction->seq}: unknown hash version {$transaction->hash_version}.";
-                } elseif (! hash_equals($transaction->hash, Chain::hash($transaction->prev_hash, $transaction->canonical($transaction->canonicalEntries())))) {
+                } elseif (! hash_equals($transaction->hash, Chain::hash($transaction->prev_hash, $transaction->canonical($transaction->canonicalEntries($this->identitiesAt($transaction, $replacements)))))) {
                     $failures[] = "{$name} seq {$transaction->seq}: hash does not match its contents.";
+                }
+
+                if ($transaction->hash_version === 1 && $oldVersionsEnd !== null && $transaction->seq > $oldVersionsEnd['seq'] && $transaction->created_at->gt($oldVersionsEnd['at'])) {
+                    $failures[] = "{$name} seq {$transaction->seq}: hashed with version 1 after the ledger moved to version 2.";
                 }
 
                 array_push($failures, ...$this->transactionRules($transaction));
@@ -208,6 +218,79 @@ final class Verifier
                 }
             } elseif ($head->seq !== $lastSeq || $head->hash !== $previous) {
                 $failures[] = "{$name}: head does not match the chain.";
+            }
+        }
+
+        return $failures;
+    }
+
+    /**
+     * When the ledger's version 1 postings had to stop: a day after its first version 2 posting, because servers and
+     * queue workers of a deploy don't all restart at once. Version 1 doesn't hash who owns the accounts.
+     *
+     * @return array{seq: int, at: CarbonImmutable}|null
+     */
+    private function oldVersionsEnd(string $ledger): ?array
+    {
+        $first = LedgerTransaction::query()->where('ledger', $ledger)->where('hash_version', '>', 1)->orderBy('seq')->first();
+
+        return $first === null ? null : ['seq' => $first->seq, 'at' => $first->created_at->addDay()];
+    }
+
+    /**
+     * @return Collection<string, Collection<int, AuditEntry>> account id => its owner replacements, oldest first
+     */
+    private function ownerReplacements(): Collection
+    {
+        return AuditEntry::query()->where('action', AccountOwners::ACTION)->orderBy('seq')->get()->toBase()
+            ->groupBy(fn (AuditEntry $record): string => (string) $record->subject_id);
+    }
+
+    /**
+     * The identities its accounts had when a transaction was posted, for the accounts whose owner was replaced later.
+     *
+     * @param  Collection<string, Collection<int, AuditEntry>>  $replacements
+     * @return array<string, string> account id => identity
+     */
+    private function identitiesAt(LedgerTransaction $transaction, Collection $replacements): array
+    {
+        $identities = [];
+
+        foreach ($transaction->entries as $entry) {
+            $next = $replacements->get($entry->account_id)?->first(fn (AuditEntry $record): bool => (int) ($record->payload['seq'] ?? 0) >= $transaction->seq);
+
+            if ($next !== null) {
+                $identities[$entry->account_id] = (string) ($next->payload['from'] ?? '');
+            }
+        }
+
+        return $identities;
+    }
+
+    /**
+     * Each recorded replacement starts at the identity the one before it left, and the last one left the account as
+     * it is now.
+     *
+     * @return list<string>
+     */
+    private function accountOwners(): array
+    {
+        $failures = [];
+
+        foreach ($this->ownerReplacements() as $id => $records) {
+            $account = LedgerAccount::query()->find($id);
+            $identity = null;
+
+            foreach ($records as $record) {
+                if ($identity !== null && ($record->payload['from'] ?? null) !== $identity) {
+                    $failures[] = "Account {$this->accountName($id)}: its recorded owner replacements don't follow one another.";
+                }
+
+                $identity = $record->payload['to'] ?? '';
+            }
+
+            if ($account?->identity() !== $identity) {
+                $failures[] = "Account {$this->accountName($id)}: differs from its last recorded owner replacement.";
             }
         }
 
