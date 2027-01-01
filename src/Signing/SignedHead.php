@@ -30,7 +30,7 @@ final readonly class SignedHead
             $period->id,
             $period->starts_on->toDateString(),
             $period->ends_on?->toDateString() ?? '',
-            $period->heads ?? [],
+            (array) ($period->heads ?? []),
             $period->signing_key_id,
             $period->signature,
             $publicKey,

@@ -2,6 +2,7 @@
 
 namespace Ikidnapmyself\DoubleEntryLedger\Signing;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Config\Repository;
 use InvalidArgumentException;
 
@@ -91,6 +92,26 @@ final class Signer
         $secret = $this->secretKey();
 
         return $secret === null ? null : base64_encode(sodium_crypto_sign_publickey_from_secretkey($secret));
+    }
+
+    /**
+     * Whether a period that ends on this day has to be signed: from the configured first one on, or always once there
+     * is a key. It goes by the end, because the first period's start can be moved back without leaving a gap.
+     */
+    public function requiredFor(?CarbonImmutable $endsOn): bool
+    {
+        $from = $this->config->get('ledger.signing.required_from');
+
+        if ($from === null || $from === '') {
+            return $this->trustedKeys() !== [];
+        }
+
+        // The round trip refuses a day that isn't in the calendar, which would roll over into the next month.
+        if (! is_string($from) || ! CarbonImmutable::hasFormat($from, 'Y-m-d') || CarbonImmutable::parse($from)->toDateString() !== $from) {
+            throw new InvalidArgumentException('ledger.signing.required_from must be a date such as 2027-01-01.');
+        }
+
+        return $endsOn === null || $endsOn->toDateString() >= $from;
     }
 
     public function publicKeyFor(string $keyId): ?string

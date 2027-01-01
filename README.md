@@ -8,7 +8,7 @@ A double-entry ledger for Laravel. Every posting balances to zero in each curren
 
 - **Double entry.** A posting has two or more lines that sum to zero per currency. Amounts are signed integers in the currency's minor unit.
 - **Multi-currency, no default.** Every account names an ISO 4217 currency when it's created. Each currency balances on its own. Exchange rates come from a source you plug in.
-- **Append-only.** Transactions, entries, checkpoints and the audit log throw on update and delete. Every posting takes an idempotency key. A repeated key returns the original transaction.
+- **Append-only.** Transactions, entries, checkpoints, imported keys and the audit log throw on update and delete, one row at a time or in bulk. Every posting takes an idempotency key. A repeated key returns the original transaction.
 - **Hash chain.** Each transaction stores the hash of the one before it in its ledger. `ledger:verify` recomputes every chain, every balance and every closed period, in full or from the last close.
 - **Optional periods.** `weekly` (ISO weeks), `monthly`, `quarterly`, `yearly` or `none`. Periods never overlap or leave gaps.
 - **Signed, anchored heads.** At a close, the last hash of every chain becomes the period's head. With a key, the head is signed. With an anchor, it's written to a disk you can't overwrite.
@@ -178,6 +178,16 @@ Put the secret key in `LEDGER_SIGNING_SECRET_KEY`. Every close then signs the pe
 
 Each closed period stores the ID of the key that signed it, and the ID is part of the signed message. To rotate, put the new secret key in `LEDGER_SIGNING_SECRET_KEY`, and the old public key in `LEDGER_SIGNING_TRUSTED_PUBLIC_KEYS`, which takes a comma-separated list. Earlier periods then verify against the old key, and new closes sign with the new one. A period signed by a key that's no longer trusted fails verification.
 
+Once a key is configured, every closed period must be signed, so a signature removed from the database fails verification. If periods closed before you had a key, name the first one that was signed by its start date. Every period that ends on or after that date must then be signed:
+
+```dotenv
+LEDGER_SIGNING_REQUIRED_FROM=2027-01-01
+```
+
+A host that has only the public key refuses to close a period that must be signed.
+
+That date is compared with dates in the database. Until the next period exists, someone who can rewrite the database can move the only signed period to before the date, strip its signature and rebuild the audit log's hashes, and verification passes. Once the next period exists, the move leaves a gap and fails. A head anchored outside the database still shows it, so compare the period with its anchored file.
+
 To keep a copy outside the database, point the anchor at a filesystem disk:
 
 ```dotenv
@@ -187,15 +197,16 @@ LEDGER_ANCHOR_DISK=ledger-heads
 
 After each close, the period's heads, signature and public key go to one JSON file per period on that disk. The anchor never overwrites a file. Use a disk that can't be rewritten, such as an S3 bucket with object lock. If the write fails, the period stays closed and the next `ledger:close-period` retries it, even when that run can't close another period. To anchor somewhere else, set the driver to a class that implements `Ikidnapmyself\DoubleEntryLedger\Anchors\Anchor`.
 
-Anyone holding an anchored file can check it with the public key alone:
+Anyone holding an anchored file can check it with your public key. Publish the key somewhere else, such as your website, and check against that copy. The file holds a `public_key` too, but whoever replaces the file can replace that key with their own.
 
 ```php
 use Ikidnapmyself\DoubleEntryLedger\Signing\SignedHead;
 
+$publicKey = '…'; // the copy you published, never $head['public_key']
 $head = json_decode(file_get_contents($path), true);
 $message = SignedHead::messageFor($head['period_id'], $head['starts_on'], $head['ends_on'], $head['heads'], $head['key_id']);
 
-sodium_crypto_sign_verify_detached(base64_decode($head['signature']), $message, base64_decode($head['public_key']));
+sodium_crypto_sign_verify_detached(base64_decode($head['signature']), $message, base64_decode($publicKey));
 ```
 
 ## Verification
@@ -207,7 +218,7 @@ sodium_crypto_sign_verify_detached(base64_decode($head['signature']), $message, 
 - periods follow each other without gaps or overlap;
 - cached balances against the entries, and each ledger at zero per currency;
 - each ledger replayed in order: no transaction takes an account below 0, or further below, unless the account allows it or its lines overdraw;
-- closed periods: their close record, signature and signing key, balance checkpoints and published heads, and nothing written into them after the close;
+- closed periods: one close record each, signature and signing key, balance checkpoints and published heads, and nothing written into them after the close, whatever time it claims. A period with a close record must still be closed;
 - imported idempotency keys against the digest in their import's hashed metadata.
 
 On a long history, `ledger:verify --since-last-close` and `Verifier::verifySinceLastClose()` start each chain at the head the last closed period stored, and each balance at that period's checkpoint. They check that the stored head still matches its row, and recompute everything after it. History before the close isn't recomputed, so keep running the full verify now and then. Without a closed period, both run the full verify.

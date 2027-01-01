@@ -3,6 +3,7 @@
 namespace Ikidnapmyself\DoubleEntryLedger\Reports;
 
 use Carbon\CarbonImmutable;
+use Ikidnapmyself\DoubleEntryLedger\Database\LedgerDatabase;
 use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
 use Ikidnapmyself\DoubleEntryLedger\Models\AuditEntry;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
@@ -118,15 +119,20 @@ final class LedgerOverview
      */
     public function activity(CarbonImmutable $from, CarbonImmutable $to): array
     {
-        $range = [$from->startOfDay(), $to->endOfDay()];
+        // Query bindings drop microseconds, so an inclusive end would miss the last second.
+        $start = $from->startOfDay();
+        $end = $to->addDay()->startOfDay();
+        // Some SQLite versions round the last half millisecond of a day up to the next one in DATE().
+        $day = LedgerDatabase::connection()->getDriverName() === 'sqlite' ? 'SUBSTR(t.created_at, 1, 10)' : 'DATE(t.created_at)';
         $daily = array_values(LedgerEntry::query()
             ->from((new LedgerEntry)->getTable().' as e')
             ->join((new LedgerTransaction)->getTable().' as t', 't.id', '=', 'e.transaction_id')
             ->join((new LedgerAccount)->getTable().' as a', 'a.id', '=', 'e.account_id')
-            ->whereBetween('t.created_at', $range)
+            ->where('t.created_at', '>=', $start)
+            ->where('t.created_at', '<', $end)
             ->where('e.amount', '>', 0)
             ->toBase()
-            ->selectRaw('DATE(t.created_at) as day, a.currency as currency, SUM(e.amount) as volume')
+            ->selectRaw("{$day} as day, a.currency as currency, SUM(e.amount) as volume")
             ->groupBy('day', 'a.currency')
             ->orderBy('day')
             ->orderBy('a.currency')
@@ -141,7 +147,7 @@ final class LedgerOverview
         }
 
         return [
-            'postings' => LedgerTransaction::query()->whereBetween('created_at', $range)->count(),
+            'postings' => LedgerTransaction::query()->where('created_at', '>=', $start)->where('created_at', '<', $end)->count(),
             'volume' => $volume,
             'daily' => $daily,
         ];

@@ -2,6 +2,31 @@
 
 All notable changes to this package are listed here. It follows [Semantic Versioning](https://semver.org).
 
+## 0.3.0 - unreleased
+
+### Upgrading
+
+Run `ledger:verify` right after the upgrade and before the next close, because it now reports things it used to miss. These setups need a change:
+
+- If you have a signing key and some periods closed before you did, set `LEDGER_SIGNING_REQUIRED_FROM` to the start date of the first signed period. Without it, those periods fail verification and nothing closes. If you published the config, add `signing.required_from` to it.
+- A host with only the public key now refuses to close periods. Close them where the secret key is.
+- If a ledger's name holds a dot and you set its `genesis`, the setting was ignored and the chain started from zeros. Set it to null to keep that chain valid.
+- Bulk updates and deletes through the append-only models throw `AppendOnlyViolation`.
+- If you check anchored files as the README showed, use a copy of the public key from outside the file.
+
+### Fixed
+
+- A closed period set back to open in the database could be rewritten, closed and signed again. The verifier now compares every period with its close record, and a period closes only once.
+- A transaction added to a closed period with a backdated time went unnoticed.
+- A signature removed from a period and its close record went unnoticed, even with a key configured.
+- A row with an unknown hash version, or heads of the wrong type, stopped the verifier with an exception. They're now reported like any other failure.
+- A head could be removed from an unsigned period and its close record without the verifier noticing.
+- The stored head of a ledger that was empty at a close could be changed without the verifier noticing. `--since-last-close` failed when its `genesis` was set after that close.
+- The README checked an anchored file with the key inside that file, which proves nothing if the whole file was replaced.
+- Updates and deletes through a query on an append-only model skipped the append-only check.
+- The `genesis` of a ledger with a dot in its name was ignored.
+- `LedgerOverview::activity()` missed postings in the last second of the span.
+
 ## 0.2.0 - 2027-01-01
 
 ### Upgrading

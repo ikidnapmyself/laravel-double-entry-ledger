@@ -2,6 +2,7 @@
 
 namespace Ikidnapmyself\DoubleEntryLedger\Verification;
 
+use Carbon\CarbonImmutable;
 use Ikidnapmyself\DoubleEntryLedger\Audit\Audit;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Chain;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Ledgers;
@@ -14,10 +15,12 @@ use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerEntry;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
+use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodClose;
 use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodStatus;
 use Ikidnapmyself\DoubleEntryLedger\Postings\Import;
 use Ikidnapmyself\DoubleEntryLedger\Signing\SignedHead;
 use Ikidnapmyself\DoubleEntryLedger\Signing\Signer;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -77,13 +80,17 @@ final class Verifier
                 ? AccountingPeriod::query()->where('status', PeriodStatus::Closed)->orderByDesc('starts_on')->first()
                 : null;
 
+            $periods = AccountingPeriod::query()->orderBy('starts_on')->get();
+            $closeRecords = $this->closeRecords();
+            $closedHeads = $this->closedHeads($periods, $closeRecords);
+
             return [
-                ...$this->periods(),
-                ...$this->ledgerChains($since),
-                ...$this->auditChain($since),
+                ...$this->periods($periods),
+                ...$this->ledgerChains($since, $periods, $closedHeads),
+                ...$this->auditChain($since, $closedHeads),
                 ...$this->balances($since),
                 ...$this->overdrafts($since),
-                ...$this->closedPeriods(),
+                ...$this->closedPeriods($periods, $closeRecords),
                 ...$this->checkpoints($since),
                 ...$this->importedKeys(),
             ];
@@ -102,14 +109,15 @@ final class Verifier
     /**
      * Periods follow one another without gaps or overlap, and only the last may be open-ended.
      *
+     * @param  Collection<int, AccountingPeriod>  $periods
      * @return list<string>
      */
-    private function periods(): array
+    private function periods(Collection $periods): array
     {
         $failures = [];
         $previous = null;
 
-        foreach (AccountingPeriod::query()->orderBy('starts_on')->get() as $period) {
+        foreach ($periods as $period) {
             if ($period->ends_on !== null && $period->ends_on->lt($period->starts_on)) {
                 $failures[] = "{$period->label()}: ends before it starts.";
             }
@@ -129,16 +137,19 @@ final class Verifier
     }
 
     /**
+     * @param  Collection<int, AccountingPeriod>  $periods
+     * @param  array<string, list<array<mixed>>>  $closedHeads
      * @return list<string>
      */
-    private function ledgerChains(?AccountingPeriod $since): array
+    private function ledgerChains(?AccountingPeriod $since, Collection $periods, array $closedHeads): array
     {
         $failures = [];
-        $periodStarts = AccountingPeriod::query()->get()->mapWithKeys(fn (AccountingPeriod $period): array => [$period->id => $period->starts_on->toDateString()]);
+        $periodStarts = $periods->mapWithKeys(fn (AccountingPeriod $period): array => [$period->id => $period->starts_on->toDateString()]);
 
         foreach ($this->chains() as $name) {
             $head = LedgerHead::query()->find($name);
-            $publishedHeads = $this->publishedHeads($name);
+            $publishedHeads = $this->publishedHeads($name, $closedHeads);
+            $lastSeqs = $this->lastSeqs($name, $periods, $closedHeads);
             [$startSeq, $previous] = $this->start($name, $since);
             $expectedSeq = $startSeq + 1;
             $previousStartsOn = '';
@@ -169,7 +180,9 @@ final class Verifier
                     $failures[] = "{$name} seq {$transaction->seq}: previous hash does not match.";
                 }
 
-                if (! hash_equals($transaction->hash, Chain::hash($transaction->prev_hash, $transaction->canonical($transaction->canonicalEntries())))) {
+                if (! $transaction->knowsHashVersion()) {
+                    $failures[] = "{$name} seq {$transaction->seq}: unknown hash version {$transaction->hash_version}.";
+                } elseif (! hash_equals($transaction->hash, Chain::hash($transaction->prev_hash, $transaction->canonical($transaction->canonicalEntries())))) {
                     $failures[] = "{$name} seq {$transaction->seq}: hash does not match its contents.";
                 }
 
@@ -181,7 +194,11 @@ final class Verifier
                     $failures[] = "{$name} seq {$transaction->seq}: dated in an earlier period than the transaction before it.";
                 }
 
-                if (isset($publishedHeads[$transaction->seq]) && ! in_array($transaction->hash, $publishedHeads[$transaction->seq], true)) {
+                if ($transaction->seq > ($lastSeqs[$transaction->period_id] ?? PHP_INT_MAX)) {
+                    $failures[] = "{$name} seq {$transaction->seq}: written into a closed period after its head.";
+                }
+
+                if (array_diff($publishedHeads[$transaction->seq] ?? [], [$transaction->hash]) !== []) {
                     $failures[] = "{$name} seq {$transaction->seq}: differs from a published period head.";
                 }
 
@@ -240,13 +257,14 @@ final class Verifier
     }
 
     /**
+     * @param  array<string, list<array<mixed>>>  $closedHeads
      * @return list<string>
      */
-    private function auditChain(?AccountingPeriod $since): array
+    private function auditChain(?AccountingPeriod $since, array $closedHeads): array
     {
         $failures = [];
         $head = LedgerHead::query()->find(Chain::AUDIT);
-        $publishedHeads = $this->publishedHeads(Chain::AUDIT);
+        $publishedHeads = $this->publishedHeads(Chain::AUDIT, $closedHeads);
         [$startSeq, $previous] = $this->start(Chain::AUDIT, $since);
         $expectedSeq = $startSeq + 1;
 
@@ -264,11 +282,13 @@ final class Verifier
                 $expectedSeq = $entry->seq;
             }
 
-            if ($entry->prev_hash !== $previous || ! hash_equals($entry->hash, Chain::hash($entry->prev_hash, $entry->canonical()))) {
+            if (! $entry->knowsHashVersion()) {
+                $failures[] = "audit seq {$entry->seq}: unknown hash version {$entry->hash_version}.";
+            } elseif ($entry->prev_hash !== $previous || ! hash_equals($entry->hash, Chain::hash($entry->prev_hash, $entry->canonical()))) {
                 $failures[] = "audit seq {$entry->seq}: hash does not match its contents.";
             }
 
-            if (isset($publishedHeads[$entry->seq]) && ! in_array($entry->hash, $publishedHeads[$entry->seq], true)) {
+            if (array_diff($publishedHeads[$entry->seq] ?? [], [$entry->hash]) !== []) {
                 $failures[] = "audit seq {$entry->seq}: differs from a published period head.";
             }
 
@@ -297,13 +317,16 @@ final class Verifier
      */
     private function start(string $chain, ?AccountingPeriod $since): array
     {
-        $head = $since?->heads[$chain] ?? null;
+        /** @var array<mixed> $heads what the database holds, which an edit can change */
+        $heads = (array) ($since->heads ?? []);
+        $head = $heads[$chain] ?? null;
 
-        if ($head === null) {
+        // Without a usable seq, or with none yet, the chain is checked from its genesis.
+        if (! is_array($head) || ! is_int($head['seq'] ?? null) || $head['seq'] === 0) {
             return [0, $this->ledgers->genesis($chain)];
         }
 
-        return [(int) $head['seq'], (string) $head['hash']];
+        return [$head['seq'], self::hashOf($head)];
     }
 
     /**
@@ -441,31 +464,62 @@ final class Verifier
     }
 
     /**
-     * Every closed period has a close time, a close record with the same heads, signature and key, and a
-     * signature that holds under a trusted key. Nothing was written into it after it closed.
+     * Every closed period has a close time, a head of the audit log and of each ledger posted to by then, one close
+     * record with the same heads, signature and key, and a signature that holds under a trusted key if it must be
+     * signed. Nothing was written into it after it closed, and a period with a close record is still closed.
      *
+     * @param  Collection<int, AccountingPeriod>  $periods
+     * @param  Collection<string, Collection<int, AuditEntry>>  $closeRecords
      * @return list<string>
      */
-    private function closedPeriods(): array
+    private function closedPeriods(Collection $periods, Collection $closeRecords): array
     {
         $failures = [];
-        $closeRecords = AuditEntry::query()
-            ->where('action', 'period.closed')
-            ->get()
-            ->keyBy('subject_id');
 
-        foreach (AccountingPeriod::query()->where('status', PeriodStatus::Closed)->orderBy('starts_on')->get() as $period) {
+        foreach ($closeRecords->keys()->diff($periods->pluck('id')) as $id) {
+            $failures[] = "The close record of period {$id} has no period.";
+        }
+
+        $firstPosted = LedgerTransaction::query()->where('seq', 1)->with('period')->get()
+            ->mapWithKeys(fn (LedgerTransaction $first): array => [$first->ledger => $first->period->starts_on]);
+
+        foreach ($periods as $period) {
             $label = $period->label();
-            $record = $closeRecords->get($period->id);
+            $records = $closeRecords->get($period->id, collect());
+            $record = $records->last();
+
+            if ($records->count() > 1) {
+                $failures[] = "{$label}: has {$records->count()} close records.";
+            }
+
+            if ($period->status !== PeriodStatus::Closed) {
+                if ($record !== null) {
+                    $failures[] = "{$label}: has a close record but is open.";
+                }
+
+                continue;
+            }
 
             if ($period->closed_at === null) {
                 $failures[] = "{$label}: closed without a close time.";
             }
 
+            foreach ((array) ($period->heads ?? []) as $chain => $head) {
+                if (! self::isHead($head)) {
+                    $failures[] = "{$label}: its head of {$chain} isn't valid.";
+                }
+            }
+
+            $expected = $firstPosted->filter(fn (CarbonImmutable $startsOn): bool => $startsOn->lte($period->starts_on))->keys()->push(Chain::AUDIT);
+
+            foreach ($expected->diff(array_keys((array) ($period->heads ?? []))) as $chain) {
+                $failures[] = "{$label}: has no head of {$chain}.";
+            }
+
             if ($record === null) {
                 $failures[] = "{$label}: no close record.";
             } else {
-                if (Chain::sortKeys($period->heads ?? []) !== Chain::sortKeys((array) ($record->payload['heads'] ?? []))) {
+                if (Chain::sortKeys((array) ($period->heads ?? [])) !== Chain::sortKeys((array) ($record->payload['heads'] ?? []))) {
                     $failures[] = "{$label}: heads differ from its close record.";
                 }
 
@@ -486,6 +540,8 @@ final class Verifier
                 } elseif (! $this->signer->verify(SignedHead::of($period, null)->message(), $period->signature, $period->signing_key_id)) {
                     $failures[] = "{$label}: signature does not match its heads.";
                 }
+            } elseif ($this->signer->requiredFor($period->ends_on)) {
+                $failures[] = "{$label}: not signed. If it closed before you had a key, set ledger.signing.required_from to the first period that was signed.";
             }
         }
 
@@ -600,17 +656,78 @@ final class Verifier
     }
 
     /**
+     * @return Collection<string, Collection<int, AuditEntry>> period id => its close records, oldest first
+     */
+    private function closeRecords(): Collection
+    {
+        return AuditEntry::query()->where('action', PeriodClose::ACTION)->orderBy('seq')->get()->toBase()
+            ->groupBy(fn (AuditEntry $record): string => (string) $record->subject_id);
+    }
+
+    /**
+     * The heads each closed period published, from its row and from its close records, so editing one of them
+     * doesn't move a head.
+     *
+     * @param  Collection<int, AccountingPeriod>  $periods
+     * @param  Collection<string, Collection<int, AuditEntry>>  $closeRecords
+     * @return array<string, list<array<mixed>>> period id => heads by chain
+     */
+    private function closedHeads(Collection $periods, Collection $closeRecords): array
+    {
+        $heads = [];
+
+        foreach ($periods->where('status', PeriodStatus::Closed) as $period) {
+            $heads[$period->id][] = (array) ($period->heads ?? []);
+        }
+
+        foreach ($closeRecords as $id => $records) {
+            foreach ($records as $record) {
+                $heads[$id][] = (array) ($record->payload['heads'] ?? []);
+            }
+        }
+
+        return $heads;
+    }
+
+    /**
+     * The last seq a period's transactions may have: its own head once it closed, or the head of a later period
+     * that closed.
+     *
+     * @param  Collection<int, AccountingPeriod>  $periods
+     * @param  array<string, list<array<mixed>>>  $closedHeads
+     * @return array<string, int> period id => seq
+     */
+    private function lastSeqs(string $chain, Collection $periods, array $closedHeads): array
+    {
+        $limit = null;
+        $limits = [];
+
+        foreach ($periods->reverse() as $period) {
+            foreach ($closedHeads[$period->id] ?? [] as $heads) {
+                $limit = min($limit ?? PHP_INT_MAX, (int) ($heads[$chain]['seq'] ?? 0));
+            }
+
+            if ($limit !== null) {
+                $limits[$period->id] = $limit;
+            }
+        }
+
+        return $limits;
+    }
+
+    /**
+     * @param  array<string, list<array<mixed>>>  $closedHeads
      * @return array<int, list<string>> seq => every distinct hash published for it
      */
-    private function publishedHeads(string $chain): array
+    private function publishedHeads(string $chain, array $closedHeads): array
     {
         $published = [];
 
-        foreach (AccountingPeriod::query()->where('status', PeriodStatus::Closed)->get() as $period) {
-            $seq = (int) ($period->heads[$chain]['seq'] ?? 0);
-
-            if ($seq > 0) {
-                $published[$seq][] = (string) ($period->heads[$chain]['hash'] ?? '');
+        foreach ($closedHeads as $closes) {
+            foreach ($closes as $heads) {
+                if (array_key_exists($chain, $heads)) {
+                    $published[(int) ($heads[$chain]['seq'] ?? 0)][] = self::hashOf((array) $heads[$chain]);
+                }
             }
         }
 
@@ -626,6 +743,15 @@ final class Verifier
         $failures = [];
 
         foreach ($publishedHeads as $seq => $hashes) {
+            if ($seq === 0) {
+                // The default too, because a genesis can be set while the ledger is still empty.
+                if (array_diff($hashes, [$this->ledgers->genesis($chain), Chain::GENESIS]) !== []) {
+                    $failures[] = "{$chain}: a published head at seq 0 isn't the ledger's genesis.";
+                }
+
+                continue;
+            }
+
             if (count($hashes) > 1) {
                 $failures[] = "{$chain}: published heads disagree at seq {$seq}.";
             }
@@ -636,5 +762,24 @@ final class Verifier
         }
 
         return $failures;
+    }
+
+    private static function isHead(mixed $head): bool
+    {
+        return is_array($head)
+            && is_int($head['seq'] ?? null) && $head['seq'] >= 0
+            && is_string($head['hash'] ?? null) && preg_match('/^[0-9a-f]{64}$/D', $head['hash']) === 1;
+    }
+
+    /**
+     * A head edited in the database can hold anything. What isn't a hash matches none, and is reported as such.
+     *
+     * @param  array<mixed>  $head
+     */
+    private static function hashOf(array $head): string
+    {
+        $hash = $head['hash'] ?? null;
+
+        return is_string($hash) ? $hash : '';
     }
 }

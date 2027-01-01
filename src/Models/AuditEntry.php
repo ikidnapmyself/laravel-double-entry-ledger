@@ -54,12 +54,17 @@ class AuditEntry extends Model
         return $this->morphTo();
     }
 
+    public function knowsHashVersion(): bool
+    {
+        return $this->hash_version === 1;
+    }
+
     /**
      * @return array<string, mixed>
      */
     public function canonical(): array
     {
-        if ($this->hash_version !== 1) {
+        if (! $this->knowsHashVersion()) {
             throw new LogicException("Unknown hash version {$this->hash_version}.");
         }
 

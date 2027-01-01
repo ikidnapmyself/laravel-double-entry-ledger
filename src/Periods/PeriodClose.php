@@ -7,8 +7,10 @@ use Ikidnapmyself\DoubleEntryLedger\Audit\Audit;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Chain;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Ledgers;
 use Ikidnapmyself\DoubleEntryLedger\Database\LedgerDatabase;
+use Ikidnapmyself\DoubleEntryLedger\Exceptions\SigningKeyMissing;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\VerificationFailed;
 use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
+use Ikidnapmyself\DoubleEntryLedger\Models\AuditEntry;
 use Ikidnapmyself\DoubleEntryLedger\Models\BalanceCheckpoint;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerEntry;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
@@ -24,21 +26,15 @@ use LogicException;
  */
 final class PeriodClose
 {
+    public const ACTION = 'period.closed';
+
     public function __construct(private Verifier $verifier, private Audit $audit, private Ledgers $ledgers, private Signer $signer) {}
 
     public function close(AccountingPeriod $period, ?Model $actor = null): AccountingPeriod
     {
-        if ($period->ends_on === null) {
-            throw new LogicException('A period without an end never closes.');
-        }
-
-        if ($period->ends_on->toDateString() >= CarbonImmutable::now('UTC')->toDateString()) {
-            throw new LogicException('A period can close only after it ends.');
-        }
-
-        if (AccountingPeriod::query()->where('status', PeriodStatus::Open)->where('starts_on', '<', $period->starts_on->toDateString())->exists()) {
-            throw new LogicException('Close earlier periods first.');
-        }
+        // The stored row, because the caller's may hold unsaved changes.
+        $period = AccountingPeriod::query()->findOrFail($period->id);
+        $this->assertMayClose($period);
 
         $failures = $this->verifier->verify();
 
@@ -53,6 +49,12 @@ final class PeriodClose
             if ($period->status !== PeriodStatus::Open) {
                 throw new LogicException('Only an open period can close.');
             }
+
+            if (AuditEntry::query()->where('action', self::ACTION)->where('subject_id', $period->id)->exists()) {
+                throw new LogicException("{$period->label()} has closed before.");
+            }
+
+            $this->assertMayClose($period);
 
             $upToThisPeriod = AccountingPeriod::query()->where('starts_on', '<=', $period->starts_on->toDateString())->select('id');
 
@@ -103,10 +105,29 @@ final class PeriodClose
                 'closed_by_id' => Audit::key($actor),
             ]);
 
-            $this->audit->record('period.closed', $period, null, $actor, ['heads' => $heads, 'signature' => $signature, 'key_id' => $keyId]);
+            $this->audit->record(self::ACTION, $period, null, $actor, ['heads' => $heads, 'signature' => $signature, 'key_id' => $keyId]);
 
             return $period;
         });
+    }
+
+    private function assertMayClose(AccountingPeriod $period): void
+    {
+        if ($period->ends_on === null) {
+            throw new LogicException('A period without an end never closes.');
+        }
+
+        if ($period->ends_on->toDateString() >= CarbonImmutable::now('UTC')->toDateString()) {
+            throw new LogicException('A period can close only after it ends.');
+        }
+
+        if (AccountingPeriod::query()->where('status', PeriodStatus::Open)->where('starts_on', '<', $period->starts_on->toDateString())->exists()) {
+            throw new LogicException('Close earlier periods first.');
+        }
+
+        if ($this->signer->requiredFor($period->ends_on) && ! $this->signer->canSign()) {
+            throw new SigningKeyMissing("{$period->label()} must be signed. Set ledger.signing.secret_key on the host that closes periods.");
+        }
     }
 
     /**

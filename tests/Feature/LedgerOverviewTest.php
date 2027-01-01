@@ -24,3 +24,16 @@ it('reads accounts, totals, postings, activity and periods', function () {
         ->and($overview->periods()[0]['starts_on'])->toBe('2026-10-01')
         ->and($overview->transactionTypes())->toBe(['fake', 'grant']);
 });
+
+it('counts postings in the last second of the span and none after it', function () {
+    foreach (['2026-09-30 23:59:59.999999', '2026-10-01 00:00:00.000000', '2026-10-31 23:59:59.999999', '2026-11-01 00:00:00.000000'] as $i => $at) {
+        $this->travelTo(CarbonImmutable::parse($at, 'UTC'));
+        postGrant('ann', 10 ** $i, "at:{$i}");
+    }
+
+    $activity = (new LedgerOverview)->activity(CarbonImmutable::parse('2026-10-01'), CarbonImmutable::parse('2026-10-31'));
+
+    expect($activity['postings'])->toBe(2)
+        ->and($activity['volume'])->toBe(['EUR' => 110])
+        ->and(array_column($activity['daily'], 'date'))->toBe(['2026-10-01', '2026-10-31']);
+});

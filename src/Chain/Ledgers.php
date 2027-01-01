@@ -36,7 +36,9 @@ final class Ledgers
             return Chain::GENESIS;
         }
 
-        $genesis = $this->config->get("ledger.ledgers.{$chain}.genesis");
+        // Not a dotted config path, because a ledger's name may hold a dot.
+        $ledgers = $this->config->get('ledger.ledgers', []);
+        $genesis = is_array($ledgers) && is_array($ledgers[$chain] ?? null) ? ($ledgers[$chain]['genesis'] ?? null) : null;
 
         if ($genesis === null) {
             return Chain::GENESIS;

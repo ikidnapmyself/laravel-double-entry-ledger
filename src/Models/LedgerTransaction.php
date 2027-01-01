@@ -88,6 +88,11 @@ class LedgerTransaction extends Model
         return $this->belongsTo(self::class, 'reverses_id');
     }
 
+    public function knowsHashVersion(): bool
+    {
+        return $this->hash_version === 1;
+    }
+
     /**
      * The hashed form: every column except id and the hashes, created_at in UTC to the microsecond, and the
      * entries sorted by account, amount and overdraw flag.
@@ -97,7 +102,7 @@ class LedgerTransaction extends Model
      */
     public function canonical(array $entries): array
     {
-        if ($this->hash_version !== 1) {
+        if (! $this->knowsHashVersion()) {
             throw new LogicException("Unknown hash version {$this->hash_version}.");
         }
 
