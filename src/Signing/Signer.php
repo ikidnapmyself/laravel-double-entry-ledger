@@ -95,10 +95,10 @@ final class Signer
     }
 
     /**
-     * Whether a period that starts on this day has to be signed: from the configured first one on, or always once
-     * there is a key.
+     * Whether a period that ends on this day has to be signed: from the configured first one on, or always once there
+     * is a key. It goes by the end, because the first period's start can be moved back without leaving a gap.
      */
-    public function requiredFor(CarbonImmutable $startsOn): bool
+    public function requiredFor(?CarbonImmutable $endsOn): bool
     {
         $from = $this->config->get('ledger.signing.required_from');
 
@@ -111,7 +111,7 @@ final class Signer
             throw new InvalidArgumentException('ledger.signing.required_from must be a date such as 2027-01-01.');
         }
 
-        return $startsOn->toDateString() >= $from;
+        return $endsOn === null || $endsOn->toDateString() >= $from;
     }
 
     public function publicKeyFor(string $keyId): ?string
