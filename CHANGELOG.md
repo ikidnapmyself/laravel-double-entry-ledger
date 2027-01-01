@@ -25,7 +25,7 @@ Run `ledger:verify` right after the upgrade and before the next close, because i
 ### Added
 
 - `AccountOwners::replace()` gives an account another owner and records it in the audit log.
-- `LedgerWriter::lock()` locks several ledgers at the start of your own transaction. Use it if a transaction replaces an owner, reverses or imports on one ledger and writes to another, because those can deadlock.
+- `LedgerWriter::lock()` locks the ledgers that a transaction of your own writes to. Use it when a transaction writes more than once, because without it that can deadlock at the end of a period or across ledgers. Everything after it goes into one period.
 - `signing.required_from` names the first period that must be signed.
 
 ### Fixed
@@ -39,7 +39,6 @@ Run `ledger:verify` right after the upgrade and before the next close, because i
 - The README checked an anchored file with the key inside that file, which proves nothing if the whole file was replaced.
 - Updates and deletes through a query on an append-only model skipped the append-only check.
 - The `genesis` of a ledger with a dot in its name was ignored.
-- A database transaction that posted before and after the end of a period could deadlock with another writer. Its postings now all go into the period it started in.
 - `LedgerOverview::activity()` missed postings in the last second of the span.
 
 ## 0.2.0 - 2027-01-01

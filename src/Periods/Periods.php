@@ -20,8 +20,8 @@ use WeakMap;
  */
 final class Periods
 {
-    /** @var WeakMap<Connection, array{period: AccountingPeriod, at: CarbonImmutable}>|null the period each open transaction posts in */
-    private static ?WeakMap $posting = null;
+    /** @var WeakMap<Connection, array{period: AccountingPeriod, at: CarbonImmutable}>|null the period a transaction locked its ledgers in */
+    private static ?WeakMap $pinned = null;
 
     public function __construct(private Repository $config) {}
 
@@ -84,33 +84,45 @@ final class Periods
     }
 
     /**
-     * The period a posting goes into and its time, which may be closed. A transaction that runs past the end of its
-     * period stays in it, at the last time it posted there. It holds a ledger's head by then, so asking for the next
-     * period would deadlock with a writer that holds this one and waits for that head.
+     * The period a posting goes into, which may be closed, and its time.
      *
      * @return array{AccountingPeriod, CarbonImmutable}
      */
     public function forPosting(): array
     {
         $now = CarbonImmutable::now('UTC');
-        $held = self::$posting[LedgerDatabase::connection()] ?? null;
+        $pin = self::$pinned[LedgerDatabase::connection()] ?? null;
 
-        if ($held !== null && $held['period']->ends_on !== null && $held['period']->ends_on->toDateString() < $now->toDateString()) {
-            $period = AccountingPeriod::query()->whereKey($held['period']->id)->sharedLock()->firstOrFail();
+        if ($pin !== null) {
+            $period = AccountingPeriod::query()->whereKey($pin['period']->id)->sharedLock()->firstOrFail();
 
             if ($period->status === PeriodStatus::Open) {
-                return [$period, $held['at']];
+                return [$period, self::covers($period, $now) ? $now : $pin['at']];
             }
         }
 
-        $period = $this->holding($now);
+        return [$this->holding($now), $now];
+    }
 
-        // A slow clock doesn't take the transaction back to a period before the one it reached.
-        if ($held === null || $period->starts_on->gte($held['period']->starts_on)) {
-            $this->hold($period, $now);
+    /**
+     * Keeps every later posting of the open transaction in this period. The transaction holds ledger heads, so
+     * asking for the next period would deadlock with a writer that holds this one and waits for a head.
+     */
+    public function pin(AccountingPeriod $period, CarbonImmutable $at): void
+    {
+        $connection = LedgerDatabase::connection();
+        $pinned = self::$pinned ??= new WeakMap;
+
+        if (isset($pinned[$connection])) {
+            return;
         }
 
-        return [$period, $now];
+        $pinned[$connection] = ['period' => $period, 'at' => $at];
+        $unpin = function () use ($pinned, $connection): void {
+            unset($pinned[$connection]);
+        };
+        $connection->afterCommit($unpin);
+        $connection->afterRollBack($unpin);
     }
 
     /**
@@ -124,8 +136,13 @@ final class Periods
     {
         $last = LedgerTransaction::query()->where('ledger', $head->chain)->where('seq', $head->seq)->sharedLock()->first();
 
-        if ($last === null || $last->period_id === $period->id) {
+        if ($last === null) {
             return [$period, $now];
+        }
+
+        if ($last->period_id === $period->id) {
+            // Outside the period only in a pinned one, where the last transaction may be newer than the pin.
+            return [$period, self::covers($period, CarbonImmutable::now('UTC')) ? $now : $now->max($last->created_at->utc())];
         }
 
         $later = AccountingPeriod::query()->sharedLock()->findOrFail($last->period_id);
@@ -134,26 +151,14 @@ final class Periods
             return [$period, $now];
         }
 
-        $now = $now->max($last->created_at->utc());
-        $this->hold($later, $now);
-
-        return [$later, $now];
+        return [$later, $now->max($last->created_at->utc())];
     }
 
-    private function hold(AccountingPeriod $period, CarbonImmutable $at): void
+    private static function covers(AccountingPeriod $period, CarbonImmutable $at): bool
     {
-        $connection = LedgerDatabase::connection();
-        $open = self::$posting ??= new WeakMap;
+        $day = $at->utc()->toDateString();
 
-        if (! isset($open[$connection])) {
-            $forget = function () use ($open, $connection): void {
-                unset($open[$connection]);
-            };
-            $connection->afterCommit($forget);
-            $connection->afterRollBack($forget);
-        }
-
-        $open[$connection] = ['period' => $period, 'at' => $at];
+        return $period->starts_on->toDateString() <= $day && ($period->ends_on === null || $period->ends_on->toDateString() >= $day);
     }
 
     /**

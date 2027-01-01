@@ -102,9 +102,7 @@ php artisan ledger:verify
 6. checks the lines: at least two, none zero, one ledger, zero per currency, and no account taken below 0, or further below, unless it allows that or the line overdraws it. Raising a negative balance is always allowed;
 7. writes the transaction, its entries, the cached balances and the new head.
 
-You can make several postings in one database transaction of your own. They all go into the period the first one went into, even if it ends meanwhile: a later posting then takes the time of the last one before the end. Use ledgers in the same order everywhere, so two such transactions can't deadlock.
-
-Owner replacements, reversals and imports also lock the audit log. If a transaction does one of those and writes to another ledger as well, lock the ledgers first, in every transaction that does:
+If a database transaction of your own writes more than once, lock its ledgers first:
 
 ```php
 DB::transaction(function () use ($writer, $owners, $account, $user, $posting) {
@@ -114,6 +112,8 @@ DB::transaction(function () use ($writer, $owners, $account, $user, $posting) {
     $writer->post($posting);
 });
 ```
+
+Everything after `lock()` goes into one period. If that period ends meanwhile, a later posting takes the time of the lock, or of the ledger's last posting if that's newer. Without `lock()`, each posting goes by the clock. Such a transaction can deadlock with another writer, at the end of a period or when it writes to several ledgers, and the database then rolls one of them back.
 
 A posting can override `ref()` to link a model, `actor()` to record who asked, and `reason()`.
 

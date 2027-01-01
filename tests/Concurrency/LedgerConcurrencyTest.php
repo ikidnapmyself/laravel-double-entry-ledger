@@ -232,6 +232,7 @@ it('does not deadlock when an owner is replaced and posted to in one transaction
         if ($worker === 0) {
             test()->travelTo(CarbonImmutable::parse('2026-02-01 00:00:01', 'UTC'));
             DB::transaction(function () {
+                app(LedgerWriter::class)->lock('credit');
                 app(AccountOwners::class)->replace(LedgerAccount::query()->where('owner_key', ownerKey('ann'))->sole(), actor('bob'), 'merged');
                 usleep(800_000);
                 postGrant('bob', 5, 'february');
@@ -282,6 +283,7 @@ it('does not deadlock when one transaction posts on both sides of a period bound
         if ($worker === 0) {
             test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:58', 'UTC'));
             DB::transaction(function () use ($replaces) {
+                app(LedgerWriter::class)->lock('credit');
                 $replaces
                     ? app(AccountOwners::class)->replace(LedgerAccount::query()->where('owner_key', ownerKey('ann'))->sole(), actor('bob'), 'merged')
                     : postGrant('bob', 5, 'before');
@@ -344,6 +346,7 @@ it('does not deadlock when a slow clock catches up inside a transaction', functi
         if ($worker === 0) {
             test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
             DB::transaction(function () use ($replaces) {
+                app(LedgerWriter::class)->lock('credit');
                 $replaces
                     ? app(AccountOwners::class)->replace(LedgerAccount::query()->where('owner_key', ownerKey('ann'))->sole(), actor('bob'), 'merged')
                     : postGrant('bob', 1, 'slow');

@@ -39,12 +39,10 @@ final class AccountOwners
         }
 
         return LedgerDatabase::connection()->transaction(function () use ($account, $owner, $ownerKey, $reason, $actor): LedgerAccount {
-            // Period, head, account: the order of a posting, so a caller can do both in one transaction. No posting
-            // lands while the owner changes.
-            [$period, $now] = $this->periods->forPosting();
+            // Period, head, account: the order of a posting. No posting lands while the owner changes.
+            $this->periods->forPosting();
             $this->ledgers->ensureHead($account->ledger);
             $head = LedgerHead::query()->lockForUpdate()->findOrFail($account->ledger);
-            $this->periods->afterLast($head, $period, $now);
             $account = LedgerAccount::query()->lockForUpdate()->findOrFail($account->id);
 
             if ($account->owner_key === LedgerAccount::SYSTEM) {

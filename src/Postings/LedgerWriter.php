@@ -133,9 +133,10 @@ final class LedgerWriter
     }
 
     /**
-     * Locks several ledgers at the start of your own transaction, in name order. Use it before you replace an owner,
-     * reverse or import on one ledger and then write to another. Those also lock the audit log, and a writer that
-     * holds the other ledger and waits for the audit log would deadlock with you.
+     * Locks the ledgers a transaction of your own writes to, in name order, before its first write. Everything it
+     * writes then goes into one period, even if that ends meanwhile. Without it, a transaction that writes more than
+     * once can deadlock with another writer, at the end of a period or through the audit log, which owner
+     * replacements, reversals and imports lock as well.
      */
     public function lock(string ...$ledgers): void
     {
@@ -153,6 +154,8 @@ final class LedgerWriter
             $this->ledgers->ensureHead($ledger);
             [$period, $now] = $this->periods->afterLast(LedgerHead::query()->lockForUpdate()->findOrFail($ledger), $period, $now);
         }
+
+        $this->periods->pin($period, $now);
     }
 
     /**
