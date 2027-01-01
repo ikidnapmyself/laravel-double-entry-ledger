@@ -54,13 +54,13 @@ it('anchors the signed head on the disk once', function () {
         ->and(app(Anchoring::class)->pending())->toBe([]);
 });
 
-it('lets an outsider check an anchored head with the public key alone', function () {
+it('lets an outsider check an anchored head with the published public key', function () {
     $period = closeSeptemberSigned();
     $anchored = json_decode(Storage::disk('anchor')->get($period->anchor_ref), true);
 
     $message = SignedHead::messageFor($anchored['period_id'], $anchored['starts_on'], $anchored['ends_on'], $anchored['heads'], $anchored['key_id']);
 
-    expect(sodium_crypto_sign_verify_detached(base64_decode($anchored['signature']), $message, base64_decode($anchored['public_key'])))->toBeTrue();
+    expect(sodium_crypto_sign_verify_detached(base64_decode($anchored['signature']), $message, base64_decode($this->keys['public_key'])))->toBeTrue();
 });
 
 it('finds heads rewritten to match a forged close record', function () {

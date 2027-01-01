@@ -5,6 +5,7 @@ namespace Ikidnapmyself\DoubleEntryLedger\Console;
 use Carbon\CarbonImmutable;
 use Ikidnapmyself\DoubleEntryLedger\Anchors\Anchoring;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\AnchorFailed;
+use Ikidnapmyself\DoubleEntryLedger\Exceptions\SigningKeyMissing;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\VerificationFailed;
 use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
 use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodClose;
@@ -41,7 +42,7 @@ class LedgerClosePeriod extends Command
         foreach ($due as $period) {
             try {
                 $close->close($period);
-            } catch (VerificationFailed $failure) {
+            } catch (VerificationFailed|SigningKeyMissing $failure) {
                 $this->error($failure->getMessage());
 
                 return false;

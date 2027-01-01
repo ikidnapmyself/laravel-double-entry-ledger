@@ -2,6 +2,7 @@
 
 namespace Ikidnapmyself\DoubleEntryLedger\Signing;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Config\Repository;
 use InvalidArgumentException;
 
@@ -91,6 +92,25 @@ final class Signer
         $secret = $this->secretKey();
 
         return $secret === null ? null : base64_encode(sodium_crypto_sign_publickey_from_secretkey($secret));
+    }
+
+    /**
+     * Whether a period that starts on this day has to be signed: from the configured first one on, or always once
+     * there is a key.
+     */
+    public function requiredFor(CarbonImmutable $startsOn): bool
+    {
+        $from = $this->config->get('ledger.signing.required_from');
+
+        if ($from === null || $from === '') {
+            return $this->trustedKeys() !== [];
+        }
+
+        if (! is_string($from) || ! CarbonImmutable::hasFormat($from, 'Y-m-d')) {
+            throw new InvalidArgumentException('ledger.signing.required_from must be a date such as 2027-01-01.');
+        }
+
+        return $startsOn->toDateString() >= $from;
     }
 
     public function publicKeyFor(string $keyId): ?string

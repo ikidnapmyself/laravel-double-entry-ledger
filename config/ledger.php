@@ -54,6 +54,10 @@ return [
         // Keys that signed earlier periods, kept after a rotation so those signatures still verify. Each closed
         // period stores the ID of the key that signed it.
         'trusted_public_keys' => array_values(array_filter(explode(',', (string) env('LEDGER_SIGNING_TRUSTED_PUBLIC_KEYS', '')))),
+
+        // The start date of the first period that must be signed, such as 2027-01-01. Null means every period once
+        // there's a key. Set it if periods closed before you had one.
+        'required_from' => env('LEDGER_SIGNING_REQUIRED_FROM'),
     ],
 
     /*

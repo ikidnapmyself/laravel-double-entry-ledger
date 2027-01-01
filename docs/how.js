@@ -90,7 +90,7 @@ $transaction->hash;`},
   verify: {name: 'Check the books', on: ['chain', 'verify'], via: ['chain_verify'], plain: 'One command adds everything up again and checks every seal. If someone changed an entry or a balance by hand, it says so.', code: 'Recomputes every hash, balance, zero sum and closed period, from the first transaction or from the last close. It fails when anything differs.', run: `Schedule::command('ledger:verify')->dailyAt('01:00');`},
   close: {name: 'Close a period', on: ['chain', 'close', 'anchor'], via: ['chain_close', 'close_anchor'], plain: 'At the end of the month, the books are checked and closed. Nothing can be added to it after that. You can sign the result and keep a copy somewhere else.', code: 'ledger:close-period runs the verifier, stores a checkpoint per account and the head of every chain, signs them with Ed25519 when a key is set, and writes them to the anchor disk.', run: `Schedule::command('ledger:close-period')->dailyAt('02:00')->withoutOverlapping();`},
   prove: {name: 'Prove it', on: ['close', 'anchor', 'auditor'], via: ['close_anchor', 'anchor_auditor'], plain: 'Hand over the signed file. Your auditor can check who signed it without access to your system.', code: 'The anchored JSON holds the heads, signature and key id. SignedHead::messageFor() rebuilds the signed message, and libsodium checks it.', run: `sodium_crypto_sign_verify_detached(
-    base64_decode($head['signature']), $message, base64_decode($head['public_key']),
+    base64_decode($head['signature']), $message, base64_decode($yourPublishedKey),
 );`},
 };
 const PKG = 'ledger';

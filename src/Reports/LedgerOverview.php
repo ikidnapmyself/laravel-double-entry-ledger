@@ -118,12 +118,15 @@ final class LedgerOverview
      */
     public function activity(CarbonImmutable $from, CarbonImmutable $to): array
     {
-        $range = [$from->startOfDay(), $to->endOfDay()];
+        // Query bindings drop microseconds, so an inclusive end would miss the last second.
+        $start = $from->startOfDay();
+        $end = $to->addDay()->startOfDay();
         $daily = array_values(LedgerEntry::query()
             ->from((new LedgerEntry)->getTable().' as e')
             ->join((new LedgerTransaction)->getTable().' as t', 't.id', '=', 'e.transaction_id')
             ->join((new LedgerAccount)->getTable().' as a', 'a.id', '=', 'e.account_id')
-            ->whereBetween('t.created_at', $range)
+            ->where('t.created_at', '>=', $start)
+            ->where('t.created_at', '<', $end)
             ->where('e.amount', '>', 0)
             ->toBase()
             ->selectRaw('DATE(t.created_at) as day, a.currency as currency, SUM(e.amount) as volume')
@@ -141,7 +144,7 @@ final class LedgerOverview
         }
 
         return [
-            'postings' => LedgerTransaction::query()->whereBetween('created_at', $range)->count(),
+            'postings' => LedgerTransaction::query()->where('created_at', '>=', $start)->where('created_at', '<', $end)->count(),
             'volume' => $volume,
             'daily' => $daily,
         ];

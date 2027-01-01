@@ -1,0 +1,209 @@
+<?php
+
+use Carbon\CarbonImmutable;
+use Ikidnapmyself\DoubleEntryLedger\Chain\Chain;
+use Ikidnapmyself\DoubleEntryLedger\Exceptions\AppendOnlyViolation;
+use Ikidnapmyself\DoubleEntryLedger\Exceptions\SigningKeyMissing;
+use Ikidnapmyself\DoubleEntryLedger\Exceptions\VerificationFailed;
+use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
+use Ikidnapmyself\DoubleEntryLedger\Models\AuditEntry;
+use Ikidnapmyself\DoubleEntryLedger\Models\LedgerEntry;
+use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
+use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodClose;
+use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodStatus;
+use Ikidnapmyself\DoubleEntryLedger\Postings\LedgerWriter;
+use Ikidnapmyself\DoubleEntryLedger\Signing\Signer;
+use Ikidnapmyself\DoubleEntryLedger\Tests\Support\FakePosting;
+use Ikidnapmyself\DoubleEntryLedger\Verification\Verifier;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    $this->keys = Signer::generate();
+    config(['ledger.signing.secret_key' => $this->keys['secret_key']]);
+});
+
+function signedSeptember(): AccountingPeriod
+{
+    test()->travelTo(CarbonImmutable::parse('2026-09-15 12:00', 'UTC'));
+    postGrant('ann', 500, 'sept');
+    test()->travelTo(CarbonImmutable::parse('2026-10-07 12:00', 'UTC'));
+    test()->artisan('ledger:close-period')->assertSuccessful();
+
+    return AccountingPeriod::query()->where('starts_on', '2026-09-01')->firstOrFail();
+}
+
+/**
+ * Rewrites a transaction and every hash that depends on it, as someone with write access to the tables could.
+ */
+function rewriteChain(string $ledger = 'credit'): void
+{
+    $previous = Chain::GENESIS;
+
+    foreach (LedgerTransaction::query()->where('ledger', $ledger)->orderBy('seq')->get() as $transaction) {
+        $transaction->prev_hash = $previous;
+        $previous = Chain::hash($previous, $transaction->canonical($transaction->canonicalEntries()));
+        DB::table('ledger_transactions')->where('id', $transaction->id)->update(['prev_hash' => $transaction->prev_hash, 'hash' => $previous]);
+    }
+
+    DB::table('ledger_heads')->where('chain', $ledger)->update(['hash' => $previous]);
+}
+
+/**
+ * Rewrites every audit hash after an edit to the log.
+ */
+function rewriteAudit(): void
+{
+    $previous = Chain::GENESIS;
+
+    foreach (AuditEntry::query()->orderBy('seq')->get() as $entry) {
+        $entry->prev_hash = $previous;
+        $previous = Chain::hash($previous, $entry->canonical());
+        DB::table('ledger_audit_log')->where('id', $entry->id)->update(['prev_hash' => $entry->prev_hash, 'hash' => $previous]);
+    }
+
+    DB::table('ledger_heads')->where('chain', Chain::AUDIT)->update(['hash' => $previous]);
+}
+
+function reopenSeptember(): void
+{
+    DB::table('ledger_balance_checkpoints')->delete();
+    DB::table('ledger_periods')->where('starts_on', '2026-09-01')->update(['status' => 'open', 'heads' => null, 'signature' => null, 'signing_key_id' => null, 'closed_at' => null]);
+}
+
+it('finds a closed period set back to open', function () {
+    signedSeptember();
+    reopenSeptember();
+
+    expect(app(Verifier::class)->verify())->toContain('Period 2026-09-01: has a close record but is open.')
+        ->and(app(Verifier::class)->verifySinceLastClose())->toContain('Period 2026-09-01: has a close record but is open.');
+});
+
+it('compares the chain with the heads in the close record', function () {
+    $period = signedSeptember();
+    reopenSeptember();
+    DB::table('ledger_entries')->update(['amount' => DB::raw('amount * 2')]);
+    DB::table('ledger_accounts')->update(['cached_balance' => DB::raw('cached_balance * 2')]);
+    rewriteChain();
+
+    expect(app(Verifier::class)->verify())->toContain('credit seq 1: differs from a published period head.')
+        ->and(fn () => app(PeriodClose::class)->close($period->refresh()))->toThrow(VerificationFailed::class);
+    $this->artisan('ledger:close-period')->assertFailed();
+    expect($period->refresh()->status)->toBe(PeriodStatus::Open);
+});
+
+it('finds a period closed twice', function () {
+    $period = signedSeptember();
+    $record = (array) DB::table('ledger_audit_log')->where('action', 'period.closed')->first();
+    DB::table('ledger_audit_log')->insert([...$record, 'id' => '00000000-0000-7000-8000-000000000001', 'seq' => $record['seq'] + 1]);
+    DB::table('ledger_heads')->where('chain', Chain::AUDIT)->update(['seq' => $record['seq'] + 1]);
+    rewriteAudit();
+
+    expect(app(Verifier::class)->verify())->toBe(["{$period->label()}: has 2 close records."]);
+});
+
+it('finds a close record whose period is gone', function () {
+    signedSeptember();
+    DB::table('ledger_audit_log')->where('action', 'period.closed')->update(['subject_id' => '00000000-0000-7000-8000-000000000002']);
+
+    expect(app(Verifier::class)->verify())->toContain('The close record of period 00000000-0000-7000-8000-000000000002 has no period.');
+});
+
+it('finds a transaction added to a closed period with a backdated time', function (string $type, int $seq) {
+    $period = signedSeptember();
+    $late = $type === 'known' ? postGrant('ann', 100, 'late') : app(LedgerWriter::class)->post(new FakePosting([
+        ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -100],
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => 100],
+    ], 'late', ledger: 'cost'));
+    $ledger = $late->ledger;
+    DB::table('ledger_entries')->where('transaction_id', $late->id)->update(['period_id' => $period->id]);
+    DB::table('ledger_transactions')->where('id', $late->id)->update(['period_id' => $period->id, 'created_at' => '2026-09-20 12:00:00.000000']);
+    DB::table('ledger_balance_checkpoints')->delete();
+    foreach (DB::table('ledger_entries')->selectRaw('account_id, sum(amount) as balance')->groupBy('account_id')->get() as $i => $row) {
+        DB::table('ledger_balance_checkpoints')->insert(['id' => "00000000-0000-7000-8000-00000000001{$i}", 'account_id' => $row->account_id, 'period_id' => $period->id, 'balance' => $row->balance]);
+    }
+    rewriteChain($ledger);
+
+    expect(app(Verifier::class)->verify())->toBe(["{$ledger} seq {$seq}: written into a closed period after its head."]);
+})->with([['known', 2], ['empty at the close', 1]]);
+
+it('finds a signature stripped from a period and its close record', function () {
+    $period = signedSeptember();
+    DB::table('ledger_periods')->where('id', $period->id)->update(['signature' => null, 'signing_key_id' => null]);
+    DB::table('ledger_audit_log')->where('action', 'period.closed')->update(['payload' => json_encode(['heads' => $period->heads, 'signature' => null, 'key_id' => null])]);
+    rewriteAudit();
+
+    $failure = ['Period 2026-09-01: not signed. If it closed before you had a key, set ledger.signing.required_from to the first period that was signed.'];
+    expect(app(Verifier::class)->verify())->toBe($failure);
+
+    config(['ledger.signing.secret_key' => null, 'ledger.signing.public_key' => $this->keys['public_key']]);
+    expect(app(Verifier::class)->verify())->toBe($failure);
+
+    config(['ledger.signing.public_key' => null, 'ledger.signing.required_from' => '2026-09-01']);
+    expect(app(Verifier::class)->verify())->toBe($failure);
+});
+
+it('accepts periods closed before the first one that must be signed', function () {
+    config(['ledger.signing.secret_key' => null]);
+    signedSeptember();
+    config(['ledger.signing.secret_key' => $this->keys['secret_key'], 'ledger.signing.required_from' => '2026-10-01']);
+
+    expect(app(Verifier::class)->verify())->toBe([]);
+
+    $this->travelTo(CarbonImmutable::parse('2026-10-15 12:00', 'UTC'));
+    postGrant('ann', 100, 'oct');
+    $this->travelTo(CarbonImmutable::parse('2026-11-07 12:00', 'UTC'));
+    $this->artisan('ledger:close-period')->assertSuccessful();
+
+    expect(AccountingPeriod::query()->where('starts_on', '2026-10-01')->sole()->signature)->not->toBeNull()
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('refuses to close a period unsigned when it must be signed', function () {
+    config(['ledger.signing.secret_key' => null, 'ledger.signing.public_key' => $this->keys['public_key']]);
+    $this->travelTo(CarbonImmutable::parse('2026-09-15 12:00', 'UTC'));
+    postGrant('ann', 500, 'sept');
+    $this->travelTo(CarbonImmutable::parse('2026-10-07 12:00', 'UTC'));
+    $period = AccountingPeriod::query()->sole();
+
+    expect(fn () => app(PeriodClose::class)->close($period))->toThrow(SigningKeyMissing::class);
+    $this->artisan('ledger:close-period')->expectsOutputToContain('must be signed')->assertFailed();
+    expect($period->refresh()->status)->toBe(PeriodStatus::Open)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('refuses a first signed period that is not a date', function () {
+    config(['ledger.signing.required_from' => 'October']);
+    signedSeptember();
+})->throws(InvalidArgumentException::class, 'ledger.signing.required_from');
+
+it('reports rows with an unknown hash version', function () {
+    signedSeptember();
+    DB::table('ledger_transactions')->update(['hash_version' => 99]);
+    DB::table('ledger_audit_log')->update(['hash_version' => 99]);
+
+    expect(app(Verifier::class)->verify())->toBe([
+        'credit seq 1: unknown hash version 99.',
+        'audit seq 1: unknown hash version 99.',
+    ]);
+});
+
+it('refuses bulk edits of append-only rows through the model', function (Closure $edit) {
+    postGrant('ann', 500, 'a');
+
+    expect(fn () => $edit(LedgerTransaction::query()->sole()))->toThrow(AppendOnlyViolation::class)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+})->with([
+    'update' => [fn () => LedgerTransaction::query()->where('seq', 1)->update(['reason' => 'edited'])],
+    'update of a relation' => [fn (LedgerTransaction $transaction) => $transaction->entries()->update(['amount' => 0])],
+    'quiet update' => [fn (LedgerTransaction $transaction) => $transaction->forceFill(['reason' => 'edited'])->saveQuietly()],
+    'quiet delete' => [fn (LedgerTransaction $transaction) => $transaction->deleteQuietly()],
+    'delete' => [fn () => LedgerEntry::query()->delete()],
+    'force delete' => [fn () => LedgerEntry::query()->forceDelete()],
+    'truncate' => [fn () => LedgerEntry::query()->truncate()],
+    'increment' => [fn () => LedgerEntry::query()->increment('amount')],
+    'decrement' => [fn () => LedgerEntry::query()->decrement('amount')],
+    'increment each' => [fn () => LedgerEntry::query()->incrementEach(['amount' => 1])],
+    'upsert' => [fn () => LedgerEntry::query()->upsert([['id' => 'a']], ['id'], ['amount'])],
+    'update or insert' => [fn () => LedgerEntry::query()->updateOrInsert(['amount' => 500], ['amount' => 1])],
+    'touch' => [fn () => LedgerTransaction::query()->touch('created_at')],
+]);
