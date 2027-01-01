@@ -303,3 +303,30 @@ it('finds a head without a valid seq in a period and its close record', function
     expect(app(Verifier::class)->verify())->toContain("Period 2026-09-01: its head of cost isn't valid.")
         ->and(app(Verifier::class)->verifySinceLastClose())->toContain("Period 2026-09-01: its head of cost isn't valid.");
 })->with(['none' => [['seq' => null]], 'negative' => [['seq' => -1]], 'a string' => [['seq' => '0']], 'a list' => [['seq' => ['x']]]]);
+
+it('finds a head removed from a period and its close record', function (string $chain) {
+    config(['ledger.signing.secret_key' => null]);
+    $period = signedSeptember();
+    $heads = array_diff_key($period->heads, [$chain => true]);
+    expect(count($heads))->toBe(count($period->heads) - 1);
+    DB::table('ledger_periods')->where('id', $period->id)->update(['heads' => json_encode($heads)]);
+    $record = AuditEntry::query()->where('action', PeriodClose::ACTION)->sole();
+    DB::table('ledger_audit_log')->where('id', $record->id)->update(['payload' => json_encode(['heads' => $heads] + $record->payload)]);
+    rewriteAudit();
+
+    expect(app(Verifier::class)->verify())->toContain("Period 2026-09-01: has no head of {$chain}.")
+        ->and(app(Verifier::class)->verifySinceLastClose())->toContain("Period 2026-09-01: has no head of {$chain}.");
+})->with(['the audit log' => ['audit'], 'a ledger with postings' => ['credit']]);
+
+it('accepts a close from before a ledger had postings', function () {
+    signedSeptember();
+    config(['ledger.ledgers' => [...config('ledger.ledgers'), 'later' => []]]);
+    $this->travelTo(CarbonImmutable::parse('2026-10-20 12:00', 'UTC'));
+    app(LedgerWriter::class)->post(new FakePosting([
+        ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -1, 'ledger' => 'later'],
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => 1, 'ledger' => 'later'],
+    ], 'later', ledger: 'later'));
+
+    expect(app(Verifier::class)->verify())->toBe([])
+        ->and(app(Verifier::class)->verifySinceLastClose())->toBe([]);
+});

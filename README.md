@@ -212,6 +212,8 @@ LEDGER_SIGNING_REQUIRED_FROM=2027-01-01
 
 A host that has only the public key refuses to close a period that must be signed.
 
+That date is compared with dates in the database. Until the next period exists, someone who can rewrite the database can move the only signed period to before the date, strip its signature and rebuild the audit log's hashes, and verification passes. Once the next period exists, the move leaves a gap and fails. A head anchored outside the database still shows it, so compare the period with its anchored file.
+
 To keep a copy outside the database, point the anchor at a filesystem disk:
 
 ```dotenv
