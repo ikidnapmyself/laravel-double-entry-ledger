@@ -2,6 +2,7 @@
 
 namespace Ikidnapmyself\DoubleEntryLedger\Verification;
 
+use Carbon\CarbonImmutable;
 use Ikidnapmyself\DoubleEntryLedger\Audit\Audit;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Chain;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Ledgers;
@@ -463,9 +464,9 @@ final class Verifier
     }
 
     /**
-     * Every closed period has a close time, one close record with the same heads, signature and key, and a
-     * signature that holds under a trusted key if it must be signed. Nothing was written into it after it closed,
-     * and a period with a close record is still closed.
+     * Every closed period has a close time, a head of the audit log and of each ledger posted to by then, one close
+     * record with the same heads, signature and key, and a signature that holds under a trusted key if it must be
+     * signed. Nothing was written into it after it closed, and a period with a close record is still closed.
      *
      * @param  Collection<int, AccountingPeriod>  $periods
      * @param  Collection<string, Collection<int, AuditEntry>>  $closeRecords
@@ -478,6 +479,9 @@ final class Verifier
         foreach ($closeRecords->keys()->diff($periods->pluck('id')) as $id) {
             $failures[] = "The close record of period {$id} has no period.";
         }
+
+        $firstPosted = LedgerTransaction::query()->where('seq', 1)->with('period')->get()
+            ->mapWithKeys(fn (LedgerTransaction $first): array => [$first->ledger => $first->period->starts_on]);
 
         foreach ($periods as $period) {
             $label = $period->label();
@@ -504,6 +508,12 @@ final class Verifier
                 if (! self::isHead($head)) {
                     $failures[] = "{$label}: its head of {$chain} isn't valid.";
                 }
+            }
+
+            $expected = $firstPosted->filter(fn (CarbonImmutable $startsOn): bool => $startsOn->lte($period->starts_on))->keys()->push(Chain::AUDIT);
+
+            foreach ($expected->diff(array_keys((array) ($period->heads ?? []))) as $chain) {
+                $failures[] = "{$label}: has no head of {$chain}.";
             }
 
             if ($record === null) {
