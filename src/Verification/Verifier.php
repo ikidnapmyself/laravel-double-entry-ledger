@@ -320,8 +320,8 @@ final class Verifier
         $heads = (array) ($since->heads ?? []);
         $head = $heads[$chain] ?? null;
 
-        // Without a usable seq, the chain is checked from its genesis.
-        if (! is_array($head) || ! is_int($head['seq'] ?? null)) {
+        // Without a usable seq, or with none yet, the chain is checked from its genesis.
+        if (! is_array($head) || ! is_int($head['seq'] ?? null) || $head['seq'] === 0) {
             return [0, $this->ledgers->genesis($chain)];
         }
 
@@ -709,10 +709,8 @@ final class Verifier
 
         foreach ($closedHeads as $closes) {
             foreach ($closes as $heads) {
-                $seq = (int) ($heads[$chain]['seq'] ?? 0);
-
-                if ($seq > 0) {
-                    $published[$seq][] = self::hashOf($heads[$chain]);
+                if (array_key_exists($chain, $heads)) {
+                    $published[(int) ($heads[$chain]['seq'] ?? 0)][] = self::hashOf((array) $heads[$chain]);
                 }
             }
         }
@@ -729,6 +727,15 @@ final class Verifier
         $failures = [];
 
         foreach ($publishedHeads as $seq => $hashes) {
+            if ($seq === 0) {
+                // The default too, because a genesis can be set while the ledger is still empty.
+                if (array_diff($hashes, [$this->ledgers->genesis($chain), Chain::GENESIS]) !== []) {
+                    $failures[] = "{$chain}: a published head at seq 0 isn't the ledger's genesis.";
+                }
+
+                continue;
+            }
+
             if (count($hashes) > 1) {
                 $failures[] = "{$chain}: published heads disagree at seq {$seq}.";
             }

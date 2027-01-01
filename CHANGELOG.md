@@ -20,6 +20,7 @@ Run `ledger:verify` right after the upgrade and before the next close, because i
 - A transaction added to a closed period with a backdated time went unnoticed.
 - A signature removed from a period and its close record went unnoticed, even with a key configured.
 - A row with an unknown hash version, or heads of the wrong type, stopped the verifier with an exception. They're now reported like any other failure.
+- The stored head of a ledger that was empty at a close could be changed without the verifier noticing. `--since-last-close` failed when its `genesis` was set after that close.
 - The README checked an anchored file with the key inside that file, which proves nothing if the whole file was replaced.
 - Updates and deletes through a query on an append-only model skipped the append-only check.
 - The `genesis` of a ledger with a dot in its name was ignored.
