@@ -96,11 +96,24 @@ php artisan ledger:verify
 
 1. finds or opens the current period, with a shared lock;
 2. locks the ledger's head, which serializes writers on one ledger;
-3. returns the original transaction if the idempotency key exists, or was imported. The same key on another type or ledger, or with another fingerprint, throws `IdempotencyConflict`;
-4. moves the time and period up to the last transaction's if they're behind it, and throws `ClosedPeriod` if the period is closed;
+3. moves the time and period up to the last transaction's if they're behind it;
+4. returns the original transaction if the idempotency key exists, or was imported. The same key on another type or ledger, or with another fingerprint, throws `IdempotencyConflict`. A new key throws `ClosedPeriod` if the period is closed;
 5. asks the posting for its lines, then locks every account in id order;
 6. checks the lines: at least two, none zero, one ledger, zero per currency, and no account taken below 0, or further below, unless it allows that or the line overdraws it. Raising a negative balance is always allowed;
 7. writes the transaction, its entries, the cached balances and the new head.
+
+If a database transaction of your own writes more than once, lock its ledgers first:
+
+```php
+DB::transaction(function () use ($writer, $owners, $account, $user, $posting) {
+    $writer->lock('general', 'cost'); // every ledger this transaction writes to
+
+    $owners->replace($account, $user, 'merged accounts');
+    $writer->post($posting);
+});
+```
+
+Everything after `lock()` goes into one period. If that period ends meanwhile, a later posting takes the time of the lock, or of the ledger's last posting if that's newer. If the transaction closes the period itself, later postings go into the next one. Without `lock()`, each posting goes by the clock. Such a transaction can deadlock with another writer, at the end of a period or when it writes to several ledgers, and the database then rolls one of them back.
 
 A posting can override `ref()` to link a model, `actor()` to record who asked, and `reason()`.
 
@@ -115,6 +128,19 @@ Each refusal is its own exception under `Ikidnapmyself\DoubleEntryLedger\Excepti
 `Accounts::system($code, $currency)` resolves an account the app holds. `Accounts::of($model, $code, $currency)` resolves one a model owns, through a polymorphic owner. Each is created on first use. The owner must be saved first. An owner can hold the same code in several currencies.
 
 `Wallet` builds the debit side of a posting from one account: `spend()` refuses to take it below 0, and `charge()` takes the full amount and marks the line as an overdraw.
+
+### Replacing an owner
+
+Every posting hashes its accounts' ledger, code, owner, currency and negative balance rule, so an edit to an account in the database fails verification. To give an account to another model, or to erase who owned it, use `AccountOwners`:
+
+```php
+use Ikidnapmyself\DoubleEntryLedger\Accounts\AccountOwners;
+
+app(AccountOwners::class)->replace($account, $otherUser, 'merged accounts', $admin);
+app(AccountOwners::class)->replace($account, 'erased:8f2c', 'erasure request', $admin); // a key of your own, no model
+```
+
+It records the reason, the actor and a digest of the account before and after in the audit log. The old owner's key isn't in that record, but someone who guesses the key can confirm it against the digest, and your postings may still name the owner in their reference, actor or idempotency key. Changing an owner's morph type in the database counts as a replacement too. An owner that already holds the same code and currency throws `OwnerConflict`.
 
 ## Reading balances
 
@@ -219,9 +245,10 @@ sodium_crypto_sign_verify_detached(base64_decode($head['signature']), $message, 
 - cached balances against the entries, and each ledger at zero per currency;
 - each ledger replayed in order: no transaction takes an account below 0, or further below, unless the account allows it or its lines overdraw;
 - closed periods: one close record each, signature and signing key, balance checkpoints and published heads, and nothing written into them after the close, whatever time it claims. A period with a close record must still be closed;
+- accounts against the owner, code, currency and negative balance rule their postings were hashed with, following every recorded owner replacement;
 - imported idempotency keys against the digest in their import's hashed metadata.
 
-On a long history, `ledger:verify --since-last-close` and `Verifier::verifySinceLastClose()` start each chain at the head the last closed period stored, and each balance at that period's checkpoint. They check that the stored head still matches its row, and recompute everything after it. History before the close isn't recomputed, so keep running the full verify now and then. Without a closed period, both run the full verify.
+On a long history, `ledger:verify --since-last-close` and `Verifier::verifySinceLastClose()` start each chain at the head the last closed period stored, and each balance at that period's checkpoint. They check that the stored head still matches its row, and recompute everything after it. If an owner was replaced before the close, the audit chain is recomputed from the first replacement on. Other history before the close isn't, so keep running the full verify now and then. Without a closed period, both run the full verify.
 
 Failures come back as a list of sentences, are logged as critical, and are written to the audit log when it still accepts writes.
 
@@ -229,13 +256,15 @@ Failures come back as a list of sentences, are logged as critical, and are writt
 
 Rows are permanent, so each transaction stores the version of the layout it was hashed with in `hash_version`. If the layout changes in a later release, new transactions get the next version and the verifier still checks older ones with theirs. The version belongs to the package: every app on one release writes the same one.
 
-This release writes version 1 for transactions and for the audit log. Entries are sorted by account, amount and `overdraws`, so two entries that differ only in that flag always hash in the same order.
+This release writes version 2 for transactions and version 1 for the audit log. Version 2 adds each account's identity to its entry. Version 1 postings don't cover who owns their accounts, so an account is protected from its first version 2 posting on. Once a ledger has a posting made more than a day after its first version 2 one, every version 1 posting from there on fails verification, whatever time it claims. The day leaves room for servers and queue workers that are still on the earlier release during a deploy.
 
-To recompute a version 1 hash outside PHP, take the SHA-256 of `prev_hash` followed by this object as JSON, with keys sorted at every depth, no whitespace, and slashes and Unicode unescaped:
+Entries are sorted by account, amount and `overdraws`, so two entries that differ only in that flag always hash in the same order.
+
+To recompute a hash outside PHP, take the SHA-256 of `prev_hash` followed by this object as JSON, with keys sorted at every depth, no whitespace, and slashes and Unicode unescaped:
 
 - `v`, `ledger`, `seq`, `type`, `idempotency_key`, `period_id`, `ref_type`, `ref_id`, `reverses_id`, `reason`, `actor_type`, `actor_id`, `metadata` and `fingerprint`, with `null` for an empty column. `v` is `hash_version`;
 - `created_at` in UTC to the microsecond, such as `2026-12-28T17:45:13.000000`;
-- `entries`, a list of `account` (the account's id), `amount` and `overdraws` (a boolean), in the order above.
+- `entries`, a list of `account` (the account's id), `amount` and `overdraws` (a boolean), in the order above. In version 2 each also has `identity`: the SHA-256 of an object with the account's `ledger`, `code`, `owner_key`, `owner_type`, `owner_id`, `currency` and `allows_negative` (a boolean), written as JSON the same way. If the account's owner was replaced later, use the `from` of the first `account.owner_replaced` audit record whose `seq` is at or above the posting's.
 
 ## Exchange rates
 

@@ -5,10 +5,12 @@ use Ikidnapmyself\DoubleEntryLedger\Accounts\Accounts;
 use Ikidnapmyself\DoubleEntryLedger\Accounts\Balances;
 use Ikidnapmyself\DoubleEntryLedger\Anchors\Anchoring;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Chain;
+use Ikidnapmyself\DoubleEntryLedger\Exceptions\UnknownLedger;
 use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
 use Ikidnapmyself\DoubleEntryLedger\Models\AuditEntry;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
+use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodClose;
 use Ikidnapmyself\DoubleEntryLedger\Periods\Periods;
 use Ikidnapmyself\DoubleEntryLedger\Postings\LedgerWriter;
 use Ikidnapmyself\DoubleEntryLedger\Postings\Reversals;
@@ -194,3 +196,165 @@ it('follows the last transaction when a slow clock points at a closed period', f
     expect(postGrant('ann', 5, 'c')->period_id)->toBe($february->period_id)
         ->and(app(Verifier::class)->verify())->toBe([]);
 });
+
+it('keeps a transaction that locked its ledgers in one period', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-09-30 23:59:58', 'UTC'));
+    $postings = DB::transaction(function (): array {
+        app(LedgerWriter::class)->lock('credit');
+        $before = postGrant('ann', 5, 'before');
+        $this->travelTo(CarbonImmutable::parse('2026-10-01 00:00:01', 'UTC'));
+
+        return [$before, postGrant('ann', 5, 'after')];
+    });
+    $next = postGrant('ann', 5, 'next');
+
+    expect($postings[1]->period_id)->toBe($postings[0]->period_id)
+        ->and($postings[1]->created_at->toDateTimeString())->toBe('2026-09-30 23:59:58')
+        ->and($next->period->starts_on->toDateString())->toBe('2026-10-01')
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('forgets the locked period of a transaction that rolled back', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-09-30 23:59:58', 'UTC'));
+
+    try {
+        DB::transaction(function () {
+            app(LedgerWriter::class)->lock('credit');
+            postGrant('ann', 5, 'before');
+
+            throw new RuntimeException('stop');
+        });
+    } catch (RuntimeException) {
+    }
+
+    $this->travelTo(CarbonImmutable::parse('2026-10-01 00:00:01', 'UTC'));
+
+    expect(postGrant('ann', 5, 'after')->period->starts_on->toDateString())->toBe('2026-10-01');
+});
+
+it('moves on when the period a transaction started in closes inside it', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-09-15 12:00', 'UTC'));
+
+    $after = DB::transaction(function (): LedgerTransaction {
+        app(LedgerWriter::class)->lock('credit');
+        postGrant('ann', 5, 'before');
+        $this->travelTo(CarbonImmutable::parse('2026-10-07 12:00', 'UTC'));
+        $this->artisan('ledger:close-period')->assertSuccessful();
+
+        return postGrant('ann', 5, 'after');
+    });
+
+    expect($after->period->starts_on->toDateString())->toBe('2026-10-01')
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('locks ledgers only inside a transaction of the caller, and only known ones', function () {
+    expect(fn () => DB::transaction(fn () => app(LedgerWriter::class)->lock('credit', 'other')))->toThrow(UnknownLedger::class);
+
+    while (DB::transactionLevel() > 0) {
+        DB::rollBack();
+    }
+
+    expect(fn () => app(LedgerWriter::class)->lock('credit'))->toThrow(LogicException::class);
+});
+
+it('keeps a transaction with a slow clock in the period it reached on another ledger', function () {
+    $on = fn (string $ledger, string $key): LedgerTransaction => app(LedgerWriter::class)->post(new FakePosting([
+        ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -1, 'ledger' => $ledger],
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => 1, 'ledger' => $ledger],
+    ], $key, ledger: $ledger));
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    $on('cost', 'january');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    $this->artisan('ledger:close-period')->assertSuccessful();
+    $february = $on('credit', 'february');
+    $this->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+
+    $last = DB::transaction(function () use ($on): LedgerTransaction {
+        app(LedgerWriter::class)->lock('cost', 'credit');
+        $on('credit', 'slow');
+
+        return $on('cost', 'slow too');
+    });
+
+    expect($last->period_id)->toBe($february->period_id)
+        ->and($last->created_at->equalTo($february->created_at))->toBeTrue()
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('keeps the locked period and the last time after a nested transaction rolled back', function (bool $closes) {
+    $this->travelTo(CarbonImmutable::parse('2026-09-30 12:00:00', 'UTC'));
+
+    $after = DB::transaction(function () use ($closes): LedgerTransaction {
+        app(LedgerWriter::class)->lock('credit');
+        postGrant('ann', 5, 'before');
+
+        try {
+            DB::transaction(function () use ($closes) {
+                $this->travelTo(CarbonImmutable::parse($closes ? '2026-10-07 12:00:00' : '2026-09-30 13:00:00', 'UTC'));
+                $closes && $this->artisan('ledger:close-period')->assertSuccessful();
+                postGrant('ann', 5, 'nested');
+                postGrant('ann', 5, 'nested again');
+
+                throw new RuntimeException('stop');
+            });
+        } catch (RuntimeException) {
+        }
+
+        $this->travelTo(CarbonImmutable::parse('2026-11-02 12:00:00', 'UTC'));
+
+        return postGrant('ann', 5, 'after');
+    });
+
+    expect($after->period->starts_on->toDateString())->toBe('2026-09-01')
+        ->and($after->created_at->toDateTimeString())->toBe('2026-09-30 12:00:00')
+        ->and(app(Verifier::class)->verify())->toBe([]);
+})->with(['after postings' => [false], 'after a close' => [true]]);
+
+it('keeps the clock of each posting in a transaction that replays history', function () {
+    $times = ['2026-01-15 12:00:00', '2026-02-03 08:30:00', '2026-04-20 23:59:59'];
+
+    $postings = DB::transaction(fn (): array => array_merge(...array_map(fn (string $ledger): array => array_map(function (string $time) use ($ledger): LedgerTransaction {
+        $this->travelTo(CarbonImmutable::parse($time, 'UTC'));
+
+        return app(LedgerWriter::class)->post(new FakePosting([
+            ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -1, 'ledger' => $ledger],
+            ['code' => 'wallet', 'owner' => 'ann', 'amount' => 1, 'ledger' => $ledger],
+        ], "{$ledger}:{$time}", ledger: $ledger));
+    }, $times), ['cost', 'credit'])));
+
+    expect(array_map(fn (LedgerTransaction $posting): string => $posting->created_at->toDateTimeString(), $postings))->toBe([...$times, ...$times])
+        ->and(array_map(fn (LedgerTransaction $posting): string => $posting->period->starts_on->format('Y-m'), $postings))->toBe(['2026-01', '2026-02', '2026-04', '2026-01', '2026-02', '2026-04'])
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('steps to the next open period when a transaction closes the one it locked', function (string $clock, string $postedAt) {
+    $this->travelTo(CarbonImmutable::parse('2026-09-15 12:00', 'UTC'));
+    postGrant('ann', 5, 'september');
+
+    [$undone, $after] = DB::transaction(function () use ($clock): array {
+        app(LedgerWriter::class)->lock('credit');
+        $this->travelTo(CarbonImmutable::parse($clock, 'UTC'));
+        $close = fn () => app(PeriodClose::class)->close(AccountingPeriod::query()->where('starts_on', '2026-09-01')->sole());
+
+        try {
+            DB::transaction(function () use ($close) {
+                $close();
+                postGrant('ann', 5, 'nested');
+
+                throw new RuntimeException('stop');
+            });
+        } catch (RuntimeException) {
+        }
+
+        $undone = postGrant('ann', 5, 'undone');
+        $close();
+
+        return [$undone, postGrant('ann', 5, 'after')];
+    });
+
+    expect($undone->period->starts_on->toDateString())->toBe('2026-09-01')
+        ->and($after->period->starts_on->toDateString())->toBe('2026-10-01')
+        ->and($after->created_at->toDateTimeString())->toBe($postedAt)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+})->with(['a clock in it' => ['2026-10-07 12:00:00', '2026-10-07 12:00:00'], 'a clock past it' => ['2026-12-02 12:00:00', '2026-10-31 23:59:59']]);

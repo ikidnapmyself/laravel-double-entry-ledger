@@ -90,14 +90,14 @@ class LedgerTransaction extends Model
 
     public function knowsHashVersion(): bool
     {
-        return $this->hash_version === 1;
+        return in_array($this->hash_version, [1, 2], true);
     }
 
     /**
      * The hashed form: every column except id and the hashes, created_at in UTC to the microsecond, and the
-     * entries sorted by account, amount and overdraw flag.
+     * entries sorted by account, amount and overdraw flag. Version 2 adds each account's identity to its entry.
      *
-     * @param  list<array{account: string, amount: int, overdraws: bool}>  $entries
+     * @param  list<array{account: string, amount: int, overdraws: bool, identity?: string}>  $entries
      * @return array<string, mixed>
      */
     public function canonical(array $entries): array
@@ -107,6 +107,13 @@ class LedgerTransaction extends Model
         }
 
         usort($entries, fn (array $a, array $b): int => [$a['account'], $a['amount'], $a['overdraws']] <=> [$b['account'], $b['amount'], $b['overdraws']]);
+
+        $entries = array_map(fn (array $entry): array => [
+            'account' => $entry['account'],
+            'amount' => $entry['amount'],
+            'overdraws' => $entry['overdraws'],
+            ...($this->hash_version === 1 ? [] : ['identity' => $entry['identity'] ?? throw new LogicException("Hash version {$this->hash_version} needs the identity of every account.")]),
+        ], $entries);
 
         return [
             'v' => $this->hash_version,
@@ -129,14 +136,18 @@ class LedgerTransaction extends Model
     }
 
     /**
-     * @return list<array{account: string, amount: int, overdraws: bool}>
+     * @param  array<string, string>  $identities  account id => the identity it had at this posting, if its owner was replaced since
+     * @return list<array{account: string, amount: int, overdraws: bool, identity: string}>
      */
-    public function canonicalEntries(): array
+    public function canonicalEntries(array $identities = []): array
     {
+        $this->loadMissing('entries.account');
+
         return array_values($this->entries->map(fn (LedgerEntry $entry): array => [
             'account' => $entry->account_id,
             'amount' => $entry->amount,
             'overdraws' => $entry->overdraws,
+            'identity' => $identities[$entry->account_id] ?? $entry->account->identity(),
         ])->all());
     }
 

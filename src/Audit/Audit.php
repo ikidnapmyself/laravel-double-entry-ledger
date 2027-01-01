@@ -31,7 +31,7 @@ final class Audit
 
             $entry = new AuditEntry([
                 'seq' => $head->seq + 1,
-                'hash_version' => Chain::VERSION,
+                'hash_version' => Chain::AUDIT_VERSION,
                 'action' => $action,
                 'actor_type' => $actor?->getMorphClass(),
                 'actor_id' => self::key($actor),

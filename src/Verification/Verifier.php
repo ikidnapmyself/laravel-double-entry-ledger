@@ -45,7 +45,8 @@ final class Verifier
 
     /**
      * Starts each chain at the heads of the last closed period, whose signature is checked, and each balance at
-     * that period's checkpoints. History before it isn't recomputed. Without a closed period it's the full verify.
+     * that period's checkpoints. History before it isn't recomputed, except the audit chain from the first owner
+     * replacement on. Without a closed period it's the full verify.
      *
      * @return list<string>
      */
@@ -83,11 +84,13 @@ final class Verifier
             $periods = AccountingPeriod::query()->orderBy('starts_on')->get();
             $closeRecords = $this->closeRecords();
             $closedHeads = $this->closedHeads($periods, $closeRecords);
+            $replacements = OwnerReplacements::load();
 
             return [
                 ...$this->periods($periods),
-                ...$this->ledgerChains($since, $periods, $closedHeads),
-                ...$this->auditChain($since, $closedHeads),
+                ...$this->ledgerChains($since, $periods, $closedHeads, $replacements),
+                ...$this->auditChain($since, $closedHeads, $replacements->firstSeq),
+                ...$replacements->failures(),
                 ...$this->balances($since),
                 ...$this->overdrafts($since),
                 ...$this->closedPeriods($periods, $closeRecords),
@@ -141,12 +144,13 @@ final class Verifier
      * @param  array<string, list<array<mixed>>>  $closedHeads
      * @return list<string>
      */
-    private function ledgerChains(?AccountingPeriod $since, Collection $periods, array $closedHeads): array
+    private function ledgerChains(?AccountingPeriod $since, Collection $periods, array $closedHeads, OwnerReplacements $replacements): array
     {
         $failures = [];
         $periodStarts = $periods->mapWithKeys(fn (AccountingPeriod $period): array => [$period->id => $period->starts_on->toDateString()]);
 
         foreach ($this->chains() as $name) {
+            $oldVersionsEnd = $this->oldVersionsEnd($name);
             $head = LedgerHead::query()->find($name);
             $publishedHeads = $this->publishedHeads($name, $closedHeads);
             $lastSeqs = $this->lastSeqs($name, $periods, $closedHeads);
@@ -182,8 +186,12 @@ final class Verifier
 
                 if (! $transaction->knowsHashVersion()) {
                     $failures[] = "{$name} seq {$transaction->seq}: unknown hash version {$transaction->hash_version}.";
-                } elseif (! hash_equals($transaction->hash, Chain::hash($transaction->prev_hash, $transaction->canonical($transaction->canonicalEntries())))) {
+                } elseif (! hash_equals($transaction->hash, Chain::hash($transaction->prev_hash, $transaction->canonical($transaction->canonicalEntries($this->identitiesAt($transaction, $replacements)))))) {
                     $failures[] = "{$name} seq {$transaction->seq}: hash does not match its contents.";
+                }
+
+                if ($transaction->hash_version === 1 && $oldVersionsEnd !== null && $transaction->seq >= $oldVersionsEnd) {
+                    $failures[] = "{$name} seq {$transaction->seq}: hashed with version 1 after the ledger moved to version 2.";
                 }
 
                 array_push($failures, ...$this->transactionRules($transaction));
@@ -223,6 +231,44 @@ final class Verifier
     }
 
     /**
+     * The first seq that can't be a version 1 posting, which doesn't hash who owns the accounts: the first one made
+     * more than a day after the ledger's first version 2 posting. Servers and queue workers of a deploy don't all
+     * restart at once. It goes by seq, so a backdated posting can't get back into that day.
+     */
+    private function oldVersionsEnd(string $ledger): ?int
+    {
+        $first = LedgerTransaction::query()->where('ledger', $ledger)->where('hash_version', '>', 1)->orderBy('seq')->first();
+
+        return $first === null ? null : LedgerTransaction::query()
+            ->where('ledger', $ledger)
+            ->where('seq', '>', $first->seq)
+            ->where('created_at', '>', $first->created_at->addDay()->utc()->format('Y-m-d H:i:s.u'))
+            ->orderBy('seq')
+            ->first()
+            ?->seq;
+    }
+
+    /**
+     * The identities its accounts had when a transaction was posted, for the accounts whose owner was replaced later.
+     *
+     * @return array<string, string> account id => identity
+     */
+    private function identitiesAt(LedgerTransaction $transaction, OwnerReplacements $replacements): array
+    {
+        $identities = [];
+
+        foreach ($transaction->entries as $entry) {
+            $identity = $replacements->identityAt($entry->account_id, $transaction->seq);
+
+            if ($identity !== null) {
+                $identities[$entry->account_id] = $identity;
+            }
+        }
+
+        return $identities;
+    }
+
+    /**
      * @return list<string>
      */
     private function transactionRules(LedgerTransaction $transaction): array
@@ -257,10 +303,13 @@ final class Verifier
     }
 
     /**
+     * Postings after the last close rely on every owner replacement before it. So the check starts at the first
+     * replacement if that came earlier, and the chain from there to the closed head vouches for them all.
+     *
      * @param  array<string, list<array<mixed>>>  $closedHeads
      * @return list<string>
      */
-    private function auditChain(?AccountingPeriod $since, array $closedHeads): array
+    private function auditChain(?AccountingPeriod $since, array $closedHeads, ?int $firstReplacement): array
     {
         $failures = [];
         $head = LedgerHead::query()->find(Chain::AUDIT);
@@ -273,6 +322,12 @@ final class Verifier
 
             if ($trusted === null || ! hash_equals($previous, $trusted->hash)) {
                 $failures[] = "audit seq {$startSeq}: differs from the head of the last closed period.";
+            }
+
+            if ($firstReplacement !== null && $firstReplacement <= $startSeq) {
+                $expectedSeq = $firstReplacement;
+                $startSeq = $firstReplacement - 1;
+                $previous = (string) AuditEntry::query()->where('seq', $firstReplacement)->value('prev_hash');
             }
         }
 
