@@ -235,6 +235,10 @@ it('reports heads of the wrong type instead of stopping', function (string $tabl
 })->with([
     'hash in the period' => ['ledger_periods', 'heads', fn (array $heads): array => array_replace_recursive($heads, ['credit' => ['hash' => ['x']]])],
     'hash in the close record' => ['ledger_audit_log', 'payload', fn (array $payload): array => array_replace_recursive($payload, ['heads' => ['credit' => ['hash' => ['x']]]])],
+    'no seq in the period' => ['ledger_periods', 'heads', fn (array $heads): array => ['credit' => ['hash' => $heads['credit']['hash']]] + $heads],
+    'no audit seq in the period' => ['ledger_periods', 'heads', fn (array $heads): array => ['audit' => ['hash' => $heads['audit']['hash']]] + $heads],
+    'seq of the wrong type in the period' => ['ledger_periods', 'heads', fn (array $heads): array => array_replace_recursive($heads, ['credit' => ['seq' => ['x']]])],
+    'no seq in the close record' => ['ledger_audit_log', 'payload', fn (array $payload): array => ['heads' => ['credit' => ['hash' => 'x']] + $payload['heads']] + $payload],
     'one head in the period' => ['ledger_periods', 'heads', fn (array $heads): array => ['credit' => 'x'] + $heads],
     'heads in the period' => ['ledger_periods', 'heads', fn (): string => 'x'],
     'heads in the close record' => ['ledger_audit_log', 'payload', fn (array $payload): array => ['heads' => 'x'] + $payload],
