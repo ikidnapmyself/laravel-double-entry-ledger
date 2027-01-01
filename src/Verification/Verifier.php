@@ -79,13 +79,17 @@ final class Verifier
                 ? AccountingPeriod::query()->where('status', PeriodStatus::Closed)->orderByDesc('starts_on')->first()
                 : null;
 
+            $periods = AccountingPeriod::query()->orderBy('starts_on')->get();
+            $closeRecords = $this->closeRecords();
+            $closedHeads = $this->closedHeads($periods, $closeRecords);
+
             return [
-                ...$this->periods(),
-                ...$this->ledgerChains($since),
-                ...$this->auditChain($since),
+                ...$this->periods($periods),
+                ...$this->ledgerChains($since, $periods, $closedHeads),
+                ...$this->auditChain($since, $closedHeads),
                 ...$this->balances($since),
                 ...$this->overdrafts($since),
-                ...$this->closedPeriods(),
+                ...$this->closedPeriods($periods, $closeRecords),
                 ...$this->checkpoints($since),
                 ...$this->importedKeys(),
             ];
@@ -104,14 +108,15 @@ final class Verifier
     /**
      * Periods follow one another without gaps or overlap, and only the last may be open-ended.
      *
+     * @param  Collection<int, AccountingPeriod>  $periods
      * @return list<string>
      */
-    private function periods(): array
+    private function periods(Collection $periods): array
     {
         $failures = [];
         $previous = null;
 
-        foreach (AccountingPeriod::query()->orderBy('starts_on')->get() as $period) {
+        foreach ($periods as $period) {
             if ($period->ends_on !== null && $period->ends_on->lt($period->starts_on)) {
                 $failures[] = "{$period->label()}: ends before it starts.";
             }
@@ -131,17 +136,19 @@ final class Verifier
     }
 
     /**
+     * @param  Collection<int, AccountingPeriod>  $periods
+     * @param  array<string, list<array<mixed>>>  $closedHeads
      * @return list<string>
      */
-    private function ledgerChains(?AccountingPeriod $since): array
+    private function ledgerChains(?AccountingPeriod $since, Collection $periods, array $closedHeads): array
     {
         $failures = [];
-        $periodStarts = AccountingPeriod::query()->get()->mapWithKeys(fn (AccountingPeriod $period): array => [$period->id => $period->starts_on->toDateString()]);
+        $periodStarts = $periods->mapWithKeys(fn (AccountingPeriod $period): array => [$period->id => $period->starts_on->toDateString()]);
 
         foreach ($this->chains() as $name) {
             $head = LedgerHead::query()->find($name);
-            $publishedHeads = $this->publishedHeads($name);
-            $lastSeqs = $this->lastSeqs($name);
+            $publishedHeads = $this->publishedHeads($name, $closedHeads);
+            $lastSeqs = $this->lastSeqs($name, $periods, $closedHeads);
             [$startSeq, $previous] = $this->start($name, $since);
             $expectedSeq = $startSeq + 1;
             $previousStartsOn = '';
@@ -249,13 +256,14 @@ final class Verifier
     }
 
     /**
+     * @param  array<string, list<array<mixed>>>  $closedHeads
      * @return list<string>
      */
-    private function auditChain(?AccountingPeriod $since): array
+    private function auditChain(?AccountingPeriod $since, array $closedHeads): array
     {
         $failures = [];
         $head = LedgerHead::query()->find(Chain::AUDIT);
-        $publishedHeads = $this->publishedHeads(Chain::AUDIT);
+        $publishedHeads = $this->publishedHeads(Chain::AUDIT, $closedHeads);
         [$startSeq, $previous] = $this->start(Chain::AUDIT, $since);
         $expectedSeq = $startSeq + 1;
 
@@ -456,15 +464,15 @@ final class Verifier
      * signature that holds under a trusted key if it must be signed. Nothing was written into it after it closed,
      * and a period with a close record is still closed.
      *
+     * @param  Collection<int, AccountingPeriod>  $periods
+     * @param  Collection<string, Collection<int, AuditEntry>>  $closeRecords
      * @return list<string>
      */
-    private function closedPeriods(): array
+    private function closedPeriods(Collection $periods, Collection $closeRecords): array
     {
         $failures = [];
-        $closeRecords = $this->closeRecords();
-        $periods = AccountingPeriod::query()->orderBy('starts_on')->get();
 
-        foreach ($closeRecords->keys()->diff($periods->modelKeys()) as $id) {
+        foreach ($closeRecords->keys()->diff($periods->pluck('id')) as $id) {
             $failures[] = "The close record of period {$id} has no period.";
         }
 
@@ -641,17 +649,19 @@ final class Verifier
      * The heads each closed period published, from its row and from its close records, so editing one of them
      * doesn't move a head.
      *
+     * @param  Collection<int, AccountingPeriod>  $periods
+     * @param  Collection<string, Collection<int, AuditEntry>>  $closeRecords
      * @return array<string, list<array<mixed>>> period id => heads by chain
      */
-    private function closedHeads(): array
+    private function closedHeads(Collection $periods, Collection $closeRecords): array
     {
         $heads = [];
 
-        foreach (AccountingPeriod::query()->where('status', PeriodStatus::Closed)->get() as $period) {
+        foreach ($periods->where('status', PeriodStatus::Closed) as $period) {
             $heads[$period->id][] = $period->heads ?? [];
         }
 
-        foreach ($this->closeRecords() as $id => $records) {
+        foreach ($closeRecords as $id => $records) {
             foreach ($records as $record) {
                 $heads[$id][] = (array) ($record->payload['heads'] ?? []);
             }
@@ -664,21 +674,22 @@ final class Verifier
      * The last seq a period's transactions may have: its own head once it closed, or the head of a later period
      * that closed.
      *
+     * @param  Collection<int, AccountingPeriod>  $periods
+     * @param  array<string, list<array<mixed>>>  $closedHeads
      * @return array<string, int> period id => seq
      */
-    private function lastSeqs(string $chain): array
+    private function lastSeqs(string $chain, Collection $periods, array $closedHeads): array
     {
-        $closed = $this->closedHeads();
         $limit = null;
         $limits = [];
 
-        foreach (AccountingPeriod::query()->orderByDesc('starts_on')->pluck('id') as $id) {
-            foreach ($closed[$id] ?? [] as $heads) {
+        foreach ($periods->reverse() as $period) {
+            foreach ($closedHeads[$period->id] ?? [] as $heads) {
                 $limit = min($limit ?? PHP_INT_MAX, (int) ($heads[$chain]['seq'] ?? 0));
             }
 
             if ($limit !== null) {
-                $limits[(string) $id] = $limit;
+                $limits[$period->id] = $limit;
             }
         }
 
@@ -686,13 +697,14 @@ final class Verifier
     }
 
     /**
+     * @param  array<string, list<array<mixed>>>  $closedHeads
      * @return array<int, list<string>> seq => every distinct hash published for it
      */
-    private function publishedHeads(string $chain): array
+    private function publishedHeads(string $chain, array $closedHeads): array
     {
         $published = [];
 
-        foreach ($this->closedHeads() as $closes) {
+        foreach ($closedHeads as $closes) {
             foreach ($closes as $heads) {
                 $seq = (int) ($heads[$chain]['seq'] ?? 0);
 
