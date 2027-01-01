@@ -2,6 +2,31 @@
 
 All notable changes to this package are listed here. It follows [Semantic Versioning](https://semver.org).
 
+## 0.4.0 - unreleased
+
+### Upgrading
+
+Composer's `^0.3` doesn't install this release, so require `^0.4`. There's no migration, and existing rows and their hashes don't change.
+
+Two reports return another shape, because they added up ledgers that count one currency in different units:
+
+- `LedgerOverview::activity()` keys `volume` by ledger and then currency, and each `daily` row has a `ledger`. A day has one row per ledger and currency.
+- `LedgerOverview::totals()` keys `totals` by ledger and then currency.
+
+So `$activity['volume']['EUR']` is now `$activity['volume']['general']['EUR']`.
+
+If you create the `Verifier` yourself, pass it the event dispatcher as its last argument.
+
+### Added
+
+- `LedgerVerified` is dispatched after every verification, passed or failed.
+- A ledger's optional `decimals` setting says how many decimals its amounts have, and `Ledgers::decimals()` reads it.
+- `LedgerOverview::lowest()` takes a ledger.
+
+### Fixed
+
+- `LedgerOverview::activity()` and `totals()` added up amounts of different ledgers, even when one was in cents and another in nanos.
+
 ## 0.3.0 - 2027-01-01
 
 ### Upgrading

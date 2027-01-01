@@ -36,9 +36,7 @@ final class Ledgers
             return Chain::GENESIS;
         }
 
-        // Not a dotted config path, because a ledger's name may hold a dot.
-        $ledgers = $this->config->get('ledger.ledgers', []);
-        $genesis = is_array($ledgers) && is_array($ledgers[$chain] ?? null) ? ($ledgers[$chain]['genesis'] ?? null) : null;
+        $genesis = $this->setting($chain, 'genesis');
 
         if ($genesis === null) {
             return Chain::GENESIS;
@@ -49,6 +47,20 @@ final class Ledgers
         }
 
         return $genesis;
+    }
+
+    /**
+     * How many decimals the ledger's amounts have, in every currency. Null means each currency's own minor unit.
+     */
+    public function decimals(string $ledger): ?int
+    {
+        $decimals = $this->setting($ledger, 'decimals');
+
+        if ($decimals !== null && (! is_int($decimals) || $decimals < 0)) {
+            throw new UnknownLedger("The decimals of ledger {$ledger} must be null or an integer of 0 or more.");
+        }
+
+        return $decimals;
     }
 
     /**
@@ -63,5 +75,13 @@ final class Ledgers
         // An upsert, not an insert that ignores duplicates: MySQL answers a duplicate with a shared lock, and two
         // writers upgrading theirs to lock the head for update deadlock. The no-op update takes the exclusive lock.
         LedgerHead::query()->upsert([['chain' => $chain, 'seq' => 0, 'hash' => $this->genesis($chain)]], ['chain'], ['chain']);
+    }
+
+    private function setting(string $ledger, string $key): mixed
+    {
+        // Not a dotted config path, because a ledger's name may hold a dot.
+        $ledgers = $this->config->get('ledger.ledgers', []);
+
+        return is_array($ledgers) && is_array($ledgers[$ledger] ?? null) ? ($ledgers[$ledger][$key] ?? null) : null;
     }
 }

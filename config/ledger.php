@@ -15,10 +15,14 @@ return [
     | Every ledger is its own hash chain. Name the ones your app posts to. A ledger's `genesis` is the
     | previous hash of its first transaction: leave it null for 64 zeros, or set the last head of a ledger
     | you're migrating from, so the new chain continues the old one.
+    |
+    | `decimals` says how many decimals a ledger's amounts have, in every currency: 9 for a ledger in nanos. Leave it
+    | null for each currency's own minor unit. It's for displaying amounts and changes nothing stored.
     */
     'ledgers' => [
         'general' => [
             'genesis' => null,
+            'decimals' => null,
         ],
     ],
 
