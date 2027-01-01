@@ -12,7 +12,6 @@ use Ikidnapmyself\DoubleEntryLedger\Events\TransactionPosted;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\IdempotencyConflict;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\InsufficientBalance;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\UnbalancedPosting;
-use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
 use Ikidnapmyself\DoubleEntryLedger\Models\ImportedKey;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
@@ -66,6 +65,7 @@ final class LedgerWriter
 
             // Locking the head before the accounts serializes writers per ledger, so account locks can't deadlock.
             $head = LedgerHead::query()->lockForUpdate()->findOrFail($ledger);
+            [$period, $now] = $this->periods->afterLast($head, $period, $now);
 
             $existing = LedgerTransaction::query()->where('idempotency_key', $posting->idempotencyKey())->sharedLock()->first();
 
@@ -81,19 +81,6 @@ final class LedgerWriter
                 self::assertSameUse($posting, $imported->ledger, $imported->type, $imported->fingerprint);
 
                 return $imported->transaction;
-            }
-
-            // Never in a period before the last transaction's, so seq order is period order. That period exists, so
-            // this creates none: that would lock the period before it, which writers waiting for this head hold.
-            $last = LedgerTransaction::query()->where('ledger', $ledger)->where('seq', $head->seq)->sharedLock()->first();
-
-            if ($last !== null) {
-                $later = $this->later($period, $last->period_id);
-
-                if ($later->id !== $period->id) {
-                    $now = $now->max($last->created_at->utc());
-                    $period = $later;
-                }
             }
 
             Periods::assertOpen($period);
@@ -145,15 +132,27 @@ final class LedgerWriter
         }, self::ATTEMPTS);
     }
 
-    private function later(AccountingPeriod $period, string $lastPeriodId): AccountingPeriod
+    /**
+     * Locks several ledgers at the start of your own transaction, in name order. Use it before you replace an owner,
+     * reverse or import on one ledger and then write to another. Those also lock the audit log, and a writer that
+     * holds the other ledger and waits for the audit log would deadlock with you.
+     */
+    public function lock(string ...$ledgers): void
     {
-        if ($period->id === $lastPeriodId) {
-            return $period;
+        array_map($this->ledgers->assertKnown(...), $ledgers);
+
+        if (LedgerDatabase::connection()->transactionLevel() === 0) {
+            throw new LogicException('Lock ledgers inside a database transaction, or the locks end at once.');
         }
 
-        $last = AccountingPeriod::query()->sharedLock()->findOrFail($lastPeriodId);
+        $ledgers = array_unique($ledgers);
+        sort($ledgers, SORT_STRING);
+        [$period, $now] = $this->periods->forPosting();
 
-        return $last->starts_on->gt($period->starts_on) ? $last : $period;
+        foreach ($ledgers as $ledger) {
+            $this->ledgers->ensureHead($ledger);
+            [$period, $now] = $this->periods->afterLast(LedgerHead::query()->lockForUpdate()->findOrFail($ledger), $period, $now);
+        }
     }
 
     /**

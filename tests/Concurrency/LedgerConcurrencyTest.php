@@ -301,3 +301,65 @@ it('does not deadlock when one transaction posts on both sides of a period bound
     expect(LedgerTransaction::query()->count())->toBe($replaces ? 4 : 5)
         ->and(app(Verifier::class)->verify())->toBe([]);
 })->with(['after a replacement' => [true], 'after a posting' => [false]]);
+
+it('does not deadlock across ledgers when a transaction locks them before it replaces an owner', function () {
+    $onCost = fn (string $key) => app(LedgerWriter::class)->post(new FakePosting([
+        ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -1, 'ledger' => 'cost'],
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => 1, 'ledger' => 'cost'],
+    ], $key, ledger: 'cost'));
+    $onCost('cost');
+    postGrant('bob', 1, 'credit');
+    $wallet = fn (string $ledger): LedgerAccount => LedgerAccount::query()->where('ledger', $ledger)->where('code', 'wallet')->sole();
+
+    inParallel(2, function (int $worker) use ($wallet) {
+        if ($worker === 0) {
+            DB::transaction(function () use ($wallet) {
+                app(LedgerWriter::class)->lock('credit', 'cost');
+                app(AccountOwners::class)->replace($wallet('cost'), 'merged:1', 'merge');
+                usleep(800_000);
+                postGrant('bob', 1, 'after');
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        DB::transaction(fn () => app(AccountOwners::class)->replace($wallet('credit'), 'merged:2', 'merge'));
+    });
+
+    expect(AuditEntry::query()->count())->toBe(2)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when a slow clock catches up inside a transaction', function (bool $replaces) {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    $this->artisan('ledger:close-period')->assertSuccessful();
+    postGrant('ann', 1, 'february');
+    actor('bob');
+    actor('carl');
+
+    inParallel(2, function (int $worker) use ($replaces) {
+        if ($worker === 0) {
+            test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+            DB::transaction(function () use ($replaces) {
+                $replaces
+                    ? app(AccountOwners::class)->replace(LedgerAccount::query()->where('owner_key', ownerKey('ann'))->sole(), actor('bob'), 'merged')
+                    : postGrant('bob', 1, 'slow');
+                usleep(800_000);
+                test()->travelTo(CarbonImmutable::parse('2026-03-01 00:00:01', 'UTC'));
+                postGrant('bob', 1, 'caught up');
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        test()->travelTo(CarbonImmutable::parse('2026-02-28 23:59:59', 'UTC'));
+        DB::transaction(fn () => postGrant('carl', 1, 'waits'));
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe($replaces ? 4 : 5)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+})->with(['after a replacement' => [true], 'after a posting' => [false]]);

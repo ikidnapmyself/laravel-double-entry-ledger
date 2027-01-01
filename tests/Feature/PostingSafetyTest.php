@@ -5,6 +5,7 @@ use Ikidnapmyself\DoubleEntryLedger\Accounts\Accounts;
 use Ikidnapmyself\DoubleEntryLedger\Accounts\Balances;
 use Ikidnapmyself\DoubleEntryLedger\Anchors\Anchoring;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Chain;
+use Ikidnapmyself\DoubleEntryLedger\Exceptions\UnknownLedger;
 use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
 use Ikidnapmyself\DoubleEntryLedger\Models\AuditEntry;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
@@ -241,4 +242,14 @@ it('moves on when the period a transaction started in closes inside it', functio
 
     expect($after->period->starts_on->toDateString())->toBe('2026-10-01')
         ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('locks ledgers only inside a transaction of the caller, and only known ones', function () {
+    expect(fn () => DB::transaction(fn () => app(LedgerWriter::class)->lock('credit', 'other')))->toThrow(UnknownLedger::class);
+
+    while (DB::transactionLevel() > 0) {
+        DB::rollBack();
+    }
+
+    expect(fn () => app(LedgerWriter::class)->lock('credit'))->toThrow(LogicException::class);
 });

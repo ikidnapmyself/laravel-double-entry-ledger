@@ -25,6 +25,7 @@ Run `ledger:verify` right after the upgrade and before the next close, because i
 ### Added
 
 - `AccountOwners::replace()` gives an account another owner and records it in the audit log.
+- `LedgerWriter::lock()` locks several ledgers at the start of your own transaction. Use it if a transaction replaces an owner, reverses or imports on one ledger and writes to another, because those can deadlock.
 - `signing.required_from` names the first period that must be signed.
 
 ### Fixed

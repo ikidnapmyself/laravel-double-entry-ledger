@@ -44,14 +44,21 @@ final class OwnerReplacements
     public function identityAt(string $account, int $seq): ?string
     {
         $records = $this->records[$account] ?? '';
+        $low = 0;
+        $high = $count = intdiv(strlen($records), self::RECORD);
 
-        for ($offset = 0; $offset < strlen($records); $offset += self::RECORD) {
-            if (self::seqAt($records, $offset) >= $seq) {
-                return bin2hex(substr($records, $offset + 8, 32));
+        // The first record at or after the seq. Their seqs never fall, and the audit chain reports an edit to one.
+        while ($low < $high) {
+            $middle = intdiv($low + $high, 2);
+
+            if (self::seqAt($records, $middle * self::RECORD) < $seq) {
+                $low = $middle + 1;
+            } else {
+                $high = $middle;
             }
         }
 
-        return null;
+        return $low === $count ? null : bin2hex(substr($records, $low * self::RECORD + 8, 32));
     }
 
     /**

@@ -96,13 +96,24 @@ php artisan ledger:verify
 
 1. finds or opens the current period, with a shared lock;
 2. locks the ledger's head, which serializes writers on one ledger;
-3. returns the original transaction if the idempotency key exists, or was imported. The same key on another type or ledger, or with another fingerprint, throws `IdempotencyConflict`;
-4. moves the time and period up to the last transaction's if they're behind it, and throws `ClosedPeriod` if the period is closed;
+3. moves the time and period up to the last transaction's if they're behind it;
+4. returns the original transaction if the idempotency key exists, or was imported. The same key on another type or ledger, or with another fingerprint, throws `IdempotencyConflict`. A new key throws `ClosedPeriod` if the period is closed;
 5. asks the posting for its lines, then locks every account in id order;
 6. checks the lines: at least two, none zero, one ledger, zero per currency, and no account taken below 0, or further below, unless it allows that or the line overdraws it. Raising a negative balance is always allowed;
 7. writes the transaction, its entries, the cached balances and the new head.
 
 You can make several postings in one database transaction of your own. They all go into the period the first one went into, even if it ends meanwhile: a later posting then takes the time of the last one before the end. Use ledgers in the same order everywhere, so two such transactions can't deadlock.
+
+Owner replacements, reversals and imports also lock the audit log. If a transaction does one of those and writes to another ledger as well, lock the ledgers first, in every transaction that does:
+
+```php
+DB::transaction(function () use ($writer, $owners, $account, $user, $posting) {
+    $writer->lock('general', 'cost'); // every ledger this transaction writes to
+
+    $owners->replace($account, $user, 'merged accounts');
+    $writer->post($posting);
+});
+```
 
 A posting can override `ref()` to link a model, `actor()` to record who asked, and `reason()`.
 

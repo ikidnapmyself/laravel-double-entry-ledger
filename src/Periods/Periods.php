@@ -6,6 +6,8 @@ use Carbon\CarbonImmutable;
 use Ikidnapmyself\DoubleEntryLedger\Database\LedgerDatabase;
 use Ikidnapmyself\DoubleEntryLedger\Exceptions\ClosedPeriod;
 use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
+use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
+use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Str;
@@ -90,10 +92,8 @@ final class Periods
      */
     public function forPosting(): array
     {
-        $connection = LedgerDatabase::connection();
-        $open = self::$posting ??= new WeakMap;
         $now = CarbonImmutable::now('UTC');
-        $held = $open[$connection] ?? null;
+        $held = self::$posting[LedgerDatabase::connection()] ?? null;
 
         if ($held !== null && $held['period']->ends_on !== null && $held['period']->ends_on->toDateString() < $now->toDateString()) {
             $period = AccountingPeriod::query()->whereKey($held['period']->id)->sharedLock()->firstOrFail();
@@ -105,7 +105,47 @@ final class Periods
 
         $period = $this->holding($now);
 
-        if ($held === null) {
+        // A slow clock doesn't take the transaction back to a period before the one it reached.
+        if ($held === null || $period->starts_on->gte($held['period']->starts_on)) {
+            $this->hold($period, $now);
+        }
+
+        return [$period, $now];
+    }
+
+    /**
+     * Moves a posting up to the period of the ledger's last transaction if that is later, so seq order is period
+     * order. That period exists, so this creates none: that would lock the period before it, which writers waiting
+     * for the ledger's head hold.
+     *
+     * @return array{AccountingPeriod, CarbonImmutable}
+     */
+    public function afterLast(LedgerHead $head, AccountingPeriod $period, CarbonImmutable $now): array
+    {
+        $last = LedgerTransaction::query()->where('ledger', $head->chain)->where('seq', $head->seq)->sharedLock()->first();
+
+        if ($last === null || $last->period_id === $period->id) {
+            return [$period, $now];
+        }
+
+        $later = AccountingPeriod::query()->sharedLock()->findOrFail($last->period_id);
+
+        if (! $later->starts_on->gt($period->starts_on)) {
+            return [$period, $now];
+        }
+
+        $now = $now->max($last->created_at->utc());
+        $this->hold($later, $now);
+
+        return [$later, $now];
+    }
+
+    private function hold(AccountingPeriod $period, CarbonImmutable $at): void
+    {
+        $connection = LedgerDatabase::connection();
+        $open = self::$posting ??= new WeakMap;
+
+        if (! isset($open[$connection])) {
             $forget = function () use ($open, $connection): void {
                 unset($open[$connection]);
             };
@@ -113,9 +153,7 @@ final class Periods
             $connection->afterRollBack($forget);
         }
 
-        $open[$connection] = ['period' => $period, 'at' => $now];
-
-        return [$period, $now];
+        $open[$connection] = ['period' => $period, 'at' => $at];
     }
 
     /**
