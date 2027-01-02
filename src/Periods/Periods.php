@@ -121,13 +121,9 @@ final class Periods
         }
 
         // The transaction closed it itself. One period at a time, because a writer waiting for a head may hold any
-        // later one, and nobody else can hold one that this transaction closed. Writers that open the same period
-        // take turns on a lock of its own. With one lock for all, a writer that holds it could wait here for a period
-        // whose closer needs it to open the one after.
+        // later one, and nobody else can hold one that this transaction closed.
         while ($period->status === PeriodStatus::Closed && $period->ends_on !== null) {
-            $next = $period->ends_on->addDay();
-            self::lock('periods.'.$next->toDateString(), exclusive: true);
-            $period = AccountingPeriod::query()->where('starts_on', $next->toDateString())->sharedLock()->first() ?? $this->open($next, $this->cadence());
+            $period = $this->startingOn($period->ends_on->addDay());
         }
 
         $now = $now->max($period->starts_on->startOfDay());
@@ -243,6 +239,22 @@ final class Periods
         $day = $at->utc()->toDateString();
 
         return $period->starts_on->toDateString() <= $day && ($period->ends_on === null || $period->ends_on->toDateString() >= $day);
+    }
+
+    /**
+     * The period that starts on the day, for a transaction that holds ledger heads. Writers that open the same one take
+     * turns on a lock of its own, and may hold it while they wait for the period. So its closer must not ask for that
+     * lock: it sees the period, and only needs the lock of the one after.
+     */
+    private function startingOn(CarbonImmutable $startsOn): AccountingPeriod
+    {
+        $period = fn () => AccountingPeriod::query()->where('starts_on', $startsOn->toDateString());
+
+        if (! $period()->exists()) {
+            self::lock('periods.'.$startsOn->toDateString(), exclusive: true);
+        }
+
+        return $period()->sharedLock()->first() ?? $this->open($startsOn, $this->cadence());
     }
 
     private function open(CarbonImmutable $startsOn, Cadence $cadence): AccountingPeriod
