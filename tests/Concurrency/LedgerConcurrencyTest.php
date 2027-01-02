@@ -672,20 +672,27 @@ it('does not deadlock when a transaction opens the next period while a slow cloc
         ->and(app(Verifier::class)->verify())->toBe([]);
 });
 
-it('does not deadlock when a lock opens a period and closes the one that another ledger is locked in', function () {
+it('refuses an earlier period close after locking while another writer waits in that period', function (bool $successorExists) {
     $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
     postGrant('ann', 1, 'january');
     $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
     $this->artisan('ledger:close-period')->assertSuccessful();
     postGrant('ann', 1, 'february');
 
-    inParallel(2, function (int $worker) {
+    if ($successorExists) {
+        $this->travelTo(CarbonImmutable::parse('2026-03-10 12:00', 'UTC'));
+        DB::transaction(fn () => app(Periods::class)->holding());
+    }
+
+    inParallel(2, function (int $worker) use ($successorExists) {
         if ($worker === 0) {
             test()->travelTo(CarbonImmutable::parse('2026-03-10 12:00', 'UTC'));
             DB::transaction(function () {
-                app(LedgerWriter::class)->lock('cost');
+                app(LedgerWriter::class)->lock('credit');
                 usleep(800_000);
-                app(PeriodClose::class)->close(AccountingPeriod::query()->where('starts_on', '2026-02-01')->sole());
+                expect(fn () => app(PeriodClose::class)->close(AccountingPeriod::query()->where('starts_on', '2026-02-01')->sole()))
+                    ->toThrow(LogicException::class, 'Close earlier periods before calling LedgerWriter::lock().');
+                postGrant('ann', 1, 'march');
             });
 
             return;
@@ -693,12 +700,15 @@ it('does not deadlock when a lock opens a period and closes the one that another
 
         usleep(300_000);
         test()->travelTo(CarbonImmutable::parse('2026-02-28 23:59:59', 'UTC'));
-        DB::transaction(fn () => app(LedgerWriter::class)->lock('credit'));
+        DB::transaction(function () use ($successorExists) {
+            app(LedgerWriter::class)->lock($successorExists ? 'credit' : 'cost');
+        });
     });
 
-    expect(AccountingPeriod::query()->orderBy('starts_on')->pluck('status')->all())->toBe([PeriodStatus::Closed, PeriodStatus::Closed, PeriodStatus::Open])
+    expect(AccountingPeriod::query()->orderBy('starts_on')->pluck('status')->all())->toBe([PeriodStatus::Closed, PeriodStatus::Open, PeriodStatus::Open])
+        ->and(LedgerTransaction::query()->count())->toBe(3)
         ->and(app(Verifier::class)->verify())->toBe([]);
-});
+})->with([false, true]);
 
 it('keeps one of two transactions whose keys cross on different ledgers', function () {
     postGrant('ann', 1, 'seed');

@@ -34,6 +34,7 @@ final class PeriodClose
     {
         // The stored row, because the caller's may hold unsaved changes.
         $period = AccountingPeriod::query()->findOrFail($period->id);
+        Periods::assertCloseOrder($period);
         $this->assertMayClose($period);
 
         $failures = $this->verifier->verify();
@@ -43,6 +44,8 @@ final class PeriodClose
         }
 
         return LedgerDatabase::connection()->transaction(function () use ($period, $actor): AccountingPeriod {
+            Periods::assertCloseOrder($period);
+
             // Writers read the period with a shared lock, so this waits for postings in flight and blocks new ones.
             $period = AccountingPeriod::query()->lockForUpdate()->findOrFail($period->id);
 
