@@ -2,7 +2,7 @@
 
 All notable changes to this package are listed here. It follows [Semantic Versioning](https://semver.org).
 
-## 0.5.0 - unreleased
+## 0.5.0 - 2027-01-02
 
 ### Upgrading
 
