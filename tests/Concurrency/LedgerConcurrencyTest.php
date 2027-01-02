@@ -405,3 +405,91 @@ it('does not deadlock after a transaction closes the period it locked its ledger
         ->and(LedgerTransaction::query()->count())->toBe($postsBetween ? 4 : 3)
         ->and(app(Verifier::class)->verify())->toBe([]);
 })->with(['after a posting in the next one' => [true], 'straight away' => [false]]);
+
+it('lets only one of an import and a posting on another ledger claim a key', function (bool $importsFirst) {
+    actor('ann');
+    $claim = [
+        fn () => app(Importer::class)->import('credit', 'import:1', fn (Accounts $accounts): array => [
+            new Line($accounts->system('opening', 'EUR', allowsNegative: true), -500),
+            new Line($accounts->of(actor('ann'), 'wallet', 'EUR'), 500),
+        ], [['key' => 'grant:ann', 'type' => 'grant']]),
+        fn () => app(LedgerWriter::class)->post(new FakePosting([
+            ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -500, 'ledger' => 'cost'],
+            ['code' => 'wallet', 'owner' => 'ann', 'amount' => 500, 'ledger' => 'cost'],
+        ], 'grant:ann', type: 'grant', ledger: 'cost')),
+    ];
+    [$first, $second] = $importsFirst ? $claim : array_reverse($claim);
+    postGrant('ann', 1, 'seed');
+
+    inParallel(2, function (int $worker) use ($first, $second) {
+        if ($worker === 0) {
+            DB::transaction(function () use ($first) {
+                $first();
+                usleep(800_000);
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        expect($second)->toThrow(IdempotencyConflict::class);
+    });
+
+    expect(LedgerTransaction::query()->where('idempotency_key', 'grant:ann')->count() + ImportedKey::query()->where('idempotency_key', 'grant:ann')->count())->toBe(1)
+        ->and(LedgerTransaction::query()->count())->toBe(2)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+})->with(['the import first' => [true], 'the posting first' => [false]]);
+
+it('returns the import to a posting that waited for it with one of its keys', function () {
+    postGrant('ann', 1, 'seed');
+
+    inParallel(2, function (int $worker) {
+        if ($worker === 0) {
+            DB::transaction(function () {
+                app(Importer::class)->import('credit', 'import:1', fn (Accounts $accounts): array => [
+                    new Line($accounts->system('opening', 'EUR', allowsNegative: true), -500),
+                    new Line($accounts->of(actor('ann'), 'wallet', 'EUR'), 500),
+                ], [['key' => 'grant:ann', 'type' => 'grant']]);
+                usleep(800_000);
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        expect(postGrant('ann', 500, 'grant:ann')->idempotency_key)->toBe('import:1');
+    });
+
+    expect(balanceOf('ann'))->toBe(501)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when a slow clock is corrected while another writer opens the next period', function (bool $locks) {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    postGrant('ann', 1, 'february');
+
+    inParallel(2, function (int $worker) use ($locks) {
+        if ($worker === 0) {
+            test()->travelTo(CarbonImmutable::parse('2026-03-01 00:00:01', 'UTC'));
+            DB::transaction(function () {
+                app(Periods::class)->holding();
+                usleep(800_000);
+                postGrant('ann', 1, 'march');
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+        DB::transaction(function () use ($locks) {
+            $locks && app(LedgerWriter::class)->lock('cost', 'credit');
+            postGrant('ann', 1, 'slow');
+        });
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe(4)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+})->with(['in a posting' => [false], 'in a lock of two ledgers' => [true]]);

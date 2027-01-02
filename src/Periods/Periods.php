@@ -9,7 +9,7 @@ use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
 use Illuminate\Contracts\Config\Repository;
-use Illuminate\Database\Connection;
+use Illuminate\Database\DatabaseTransactionRecord;
 use Illuminate\Support\Str;
 use LogicException;
 use WeakMap;
@@ -20,7 +20,7 @@ use WeakMap;
  */
 final class Periods
 {
-    /** @var WeakMap<Connection, array{period: AccountingPeriod, at: CarbonImmutable}>|null the period a transaction locked its ledgers in */
+    /** @var WeakMap<DatabaseTransactionRecord, array{period: AccountingPeriod, at: CarbonImmutable}>|null the period a transaction locked its ledgers in */
     private static ?WeakMap $pinned = null;
 
     public function __construct(private Repository $config) {}
@@ -91,7 +91,8 @@ final class Periods
     public function forPosting(): array
     {
         $now = CarbonImmutable::now('UTC');
-        $pin = self::$pinned[LedgerDatabase::connection()] ?? null;
+        $transaction = self::transaction();
+        $pin = $transaction === null ? null : (self::$pinned[$transaction] ?? null);
 
         if ($pin === null) {
             return [$this->holding($now), $now];
@@ -120,19 +121,44 @@ final class Periods
      */
     public function pin(AccountingPeriod $period, CarbonImmutable $at): void
     {
-        $connection = LedgerDatabase::connection();
+        $transaction = self::transaction();
         $pinned = self::$pinned ??= new WeakMap;
 
-        if (isset($pinned[$connection])) {
+        if ($transaction === null || isset($pinned[$transaction])) {
             return;
         }
 
-        $pinned[$connection] = ['period' => $period, 'at' => $at];
-        $unpin = function () use ($pinned, $connection): void {
-            unset($pinned[$connection]);
-        };
-        $connection->afterCommit($unpin);
-        $connection->afterRollBack($unpin);
+        $pinned[$transaction] = ['period' => $period, 'at' => $at];
+
+        // A rollback to a savepoint ends the locks, but not the transaction.
+        LedgerDatabase::connection()->afterRollBack(function () use ($pinned): void {
+            $transaction = self::transaction();
+
+            if ($transaction !== null) {
+                unset($pinned[$transaction]);
+            }
+        });
+    }
+
+    /**
+     * Locks the periods of the ledgers' last transactions if they are later, before the ledgers' heads. A slow clock
+     * moves a posting there, and waiting for a period while holding a head can deadlock with a writer that opens the
+     * next one. afterLast() checks again once the head is locked.
+     */
+    public function lockLast(AccountingPeriod $period, string ...$ledgers): void
+    {
+        $last = array_map(fn (string $ledger): mixed => LedgerTransaction::query()->where('ledger', $ledger)->orderByDesc('seq')->value('period_id'), $ledgers);
+
+        // Found without a lock and then locked by key, because a locked range would block the next period's insert.
+        $later = AccountingPeriod::query()
+            ->whereKey(array_unique(array_filter($last)))
+            ->where('starts_on', '>', $period->starts_on->toDateString())
+            ->orderBy('starts_on')
+            ->pluck('id');
+
+        foreach ($later as $id) {
+            AccountingPeriod::query()->whereKey($id)->sharedLock()->firstOrFail();
+        }
     }
 
     /**
@@ -162,6 +188,16 @@ final class Periods
         }
 
         return [$later, $now->max($last->created_at->utc())];
+    }
+
+    /**
+     * The open transaction. Listeners that run after its commit no longer see it.
+     */
+    private static function transaction(): ?DatabaseTransactionRecord
+    {
+        $connection = LedgerDatabase::connection()->getName();
+
+        return app('db.transactions')->callbackApplicableTransactions()->first(fn (DatabaseTransactionRecord $transaction): bool => $transaction->connection === $connection);
     }
 
     private static function covers(AccountingPeriod $period, CarbonImmutable $at): bool

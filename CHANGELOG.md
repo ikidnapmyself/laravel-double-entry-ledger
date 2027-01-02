@@ -2,6 +2,30 @@
 
 All notable changes to this package are listed here. It follows [Semantic Versioning](https://semver.org).
 
+## 0.5.0 - unreleased
+
+### Upgrading
+
+Composer's `^0.4` doesn't install this release, so require `^0.5`. Then run `php artisan migrate` before the new code posts anything, because every posting uses the new `ledger_idempotency_keys` table. If you published the migrations, publish them again first. The migration only creates that table, so 0.4.0 keeps working after it. Existing rows and their hashes don't change.
+
+Restart every server and queue worker before you run an import. A posting from 0.4.0 doesn't reserve its key.
+
+If you ran an import on PostgreSQL while the app was posting, check that no key was used twice. This should return nothing:
+
+```sql
+SELECT t.idempotency_key, t.ledger, k.ledger AS imported_to
+FROM ledger_transactions t
+JOIN ledger_imported_keys k ON k.idempotency_key = t.idempotency_key;
+```
+
+### Fixed
+
+- On PostgreSQL, an import and a posting on another ledger could both use one idempotency key when they ran at the same time. Both now reserve their keys in one table.
+- Two postings that raced for one key on different ledgers ended in a database exception. The second now throws `IdempotencyConflict`.
+- On MySQL, a posting that waited for an import with its key ended in a `TypeError`. It now returns the import.
+- After `LedgerWriter::lock()`, a listener that ran after the commit could post into the period of the transaction before it.
+- A posting from a server with a slow clock could deadlock with a writer that opened the next period.
+
 ## 0.4.0 - 2027-01-02
 
 ### Upgrading

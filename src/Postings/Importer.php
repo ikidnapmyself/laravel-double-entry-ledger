@@ -38,6 +38,7 @@ final class Importer
             }
 
             $names = array_column($keys, 'key');
+            IdempotencyKeys::reserve($names);
 
             // Locking reads see postings that committed while the import waited for the head. MySQL's plain reads don't.
             foreach (array_chunk($names, 500) as $chunk) {

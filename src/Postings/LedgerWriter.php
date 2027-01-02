@@ -61,12 +61,14 @@ final class LedgerWriter
             // The period comes before the head, so a caller that posts to several ledgers can't deadlock with a
             // writer that opens the next period.
             [$period, $now] = $this->periods->forPosting();
+            $this->periods->lockLast($period, $ledger);
             $this->ledgers->ensureHead($ledger);
 
             // Locking the head before the accounts serializes writers per ledger, so account locks can't deadlock.
             $head = LedgerHead::query()->lockForUpdate()->findOrFail($ledger);
             [$period, $now] = $this->periods->afterLast($head, $period, $now);
 
+            IdempotencyKeys::reserve([$posting->idempotencyKey()]);
             $existing = LedgerTransaction::query()->where('idempotency_key', $posting->idempotencyKey())->sharedLock()->first();
 
             if ($existing !== null) {
@@ -80,7 +82,8 @@ final class LedgerWriter
             if ($imported !== null) {
                 self::assertSameUse($posting, $imported->ledger, $imported->type, $imported->fingerprint);
 
-                return $imported->transaction;
+                // MySQL's plain reads miss an import that committed while this waited.
+                return LedgerTransaction::query()->sharedLock()->findOrFail($imported->transaction_id);
             }
 
             Periods::assertOpen($period);
@@ -149,6 +152,7 @@ final class LedgerWriter
         $ledgers = array_unique($ledgers);
         sort($ledgers, SORT_STRING);
         [$period, $now] = $this->periods->forPosting();
+        $this->periods->lockLast($period, ...$ledgers);
 
         foreach ($ledgers as $ledger) {
             $this->ledgers->ensureHead($ledger);
