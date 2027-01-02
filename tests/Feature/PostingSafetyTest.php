@@ -358,3 +358,25 @@ it('steps to the next open period when a transaction closes the one it locked', 
         ->and($after->created_at->toDateTimeString())->toBe($postedAt)
         ->and(app(Verifier::class)->verify())->toBe([]);
 })->with(['a clock in it' => ['2026-10-07 12:00:00', '2026-10-07 12:00:00'], 'a clock past it' => ['2026-12-02 12:00:00', '2026-10-31 23:59:59']]);
+
+it('posts in the current period from a listener that runs after a transaction locked its ledgers', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+
+    DB::transaction(function () {
+        DB::afterCommit(function () {
+            $this->travelTo(CarbonImmutable::parse('2026-02-01 00:00:01', 'UTC'));
+            DB::transaction(function () {
+                app(LedgerWriter::class)->lock('credit');
+                postGrant('ann', 1, 'listener');
+            });
+        });
+        app(LedgerWriter::class)->lock('credit');
+        postGrant('ann', 1, 'posting');
+    });
+
+    $listener = LedgerTransaction::query()->where('idempotency_key', 'listener')->sole();
+
+    expect($listener->period->starts_on->toDateString())->toBe('2026-02-01')
+        ->and($listener->created_at->toDateString())->toBe('2026-02-01')
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});

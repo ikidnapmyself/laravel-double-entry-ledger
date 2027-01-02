@@ -39,6 +39,14 @@ final class Import extends Posting
         return hash('sha256', Chain::encode($keys));
     }
 
+    /**
+     * @return list<string>
+     */
+    public function usedKeyNames(): array
+    {
+        return array_column($this->usedKeys, 'key');
+    }
+
     public function ledger(): string
     {
         return $this->ledger;

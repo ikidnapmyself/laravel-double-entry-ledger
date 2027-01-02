@@ -23,7 +23,7 @@ final class LedgerDatabase
     }
 
     /**
-     * @param  'periods'|'heads'|'accounts'|'transactions'|'entries'|'balance_checkpoints'|'imported_keys'|'audit_log'  $name
+     * @param  'periods'|'heads'|'accounts'|'transactions'|'entries'|'balance_checkpoints'|'imported_keys'|'idempotency_keys'|'locks'|'audit_log'  $name
      */
     public static function table(string $name): string
     {

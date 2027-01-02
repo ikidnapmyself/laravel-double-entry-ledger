@@ -16,12 +16,15 @@ use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
 use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodClose;
 use Ikidnapmyself\DoubleEntryLedger\Periods\Periods;
+use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodStatus;
 use Ikidnapmyself\DoubleEntryLedger\Postings\Importer;
 use Ikidnapmyself\DoubleEntryLedger\Postings\LedgerWriter;
 use Ikidnapmyself\DoubleEntryLedger\Postings\Posting;
 use Ikidnapmyself\DoubleEntryLedger\Postings\Reversals;
 use Ikidnapmyself\DoubleEntryLedger\Tests\Support\FakePosting;
 use Ikidnapmyself\DoubleEntryLedger\Verification\Verifier;
+use Illuminate\Database\DeadlockException;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
 
 beforeEach(function () {
@@ -405,3 +408,466 @@ it('does not deadlock after a transaction closes the period it locked its ledger
         ->and(LedgerTransaction::query()->count())->toBe($postsBetween ? 4 : 3)
         ->and(app(Verifier::class)->verify())->toBe([]);
 })->with(['after a posting in the next one' => [true], 'straight away' => [false]]);
+
+it('lets only one of an import and a posting on another ledger claim a key', function (bool $importsFirst) {
+    actor('ann');
+    $claim = [
+        fn () => app(Importer::class)->import('credit', 'import:1', fn (Accounts $accounts): array => [
+            new Line($accounts->system('opening', 'EUR', allowsNegative: true), -500),
+            new Line($accounts->of(actor('ann'), 'wallet', 'EUR'), 500),
+        ], [['key' => 'grant:ann', 'type' => 'grant']]),
+        fn () => app(LedgerWriter::class)->post(new FakePosting([
+            ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -500, 'ledger' => 'cost'],
+            ['code' => 'wallet', 'owner' => 'ann', 'amount' => 500, 'ledger' => 'cost'],
+        ], 'grant:ann', type: 'grant', ledger: 'cost')),
+    ];
+    [$first, $second] = $importsFirst ? $claim : array_reverse($claim);
+    postGrant('ann', 1, 'seed');
+
+    inParallel(2, function (int $worker) use ($first, $second) {
+        if ($worker === 0) {
+            DB::transaction(function () use ($first) {
+                $first();
+                usleep(800_000);
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        expect($second)->toThrow(IdempotencyConflict::class);
+    });
+
+    expect(LedgerTransaction::query()->where('idempotency_key', 'grant:ann')->count() + ImportedKey::query()->where('idempotency_key', 'grant:ann')->count())->toBe(1)
+        ->and(LedgerTransaction::query()->count())->toBe(2)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+})->with(['the import first' => [true], 'the posting first' => [false]]);
+
+it('returns the import to a posting that waited for it with one of its keys', function () {
+    postGrant('ann', 1, 'seed');
+
+    inParallel(2, function (int $worker) {
+        if ($worker === 0) {
+            DB::transaction(function () {
+                app(Importer::class)->import('credit', 'import:1', fn (Accounts $accounts): array => [
+                    new Line($accounts->system('opening', 'EUR', allowsNegative: true), -500),
+                    new Line($accounts->of(actor('ann'), 'wallet', 'EUR'), 500),
+                ], [['key' => 'grant:ann', 'type' => 'grant']]);
+                usleep(800_000);
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        expect(postGrant('ann', 500, 'grant:ann')->idempotency_key)->toBe('import:1');
+    });
+
+    expect(balanceOf('ann'))->toBe(501)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when a slow clock is corrected while another writer opens the next period', function (bool $locks) {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    postGrant('ann', 1, 'february');
+
+    inParallel(2, function (int $worker) use ($locks) {
+        if ($worker === 0) {
+            test()->travelTo(CarbonImmutable::parse('2026-03-01 00:00:01', 'UTC'));
+            DB::transaction(function () {
+                app(Periods::class)->holding();
+                usleep(800_000);
+                postGrant('ann', 1, 'march');
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+        DB::transaction(function () use ($locks) {
+            $locks && app(LedgerWriter::class)->lock('cost', 'credit');
+            postGrant('ann', 1, 'slow');
+        });
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe(4)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+})->with(['in a posting' => [false], 'in a lock of two ledgers' => [true]]);
+
+it('does not deadlock when a slow clock is corrected in a transaction that read before the last posting', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+
+    inParallel(2, function (int $worker) {
+        if ($worker === 0) {
+            usleep(200_000);
+            test()->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+            postGrant('ann', 1, 'february');
+            test()->travelTo(CarbonImmutable::parse('2026-03-01 00:00:01', 'UTC'));
+            DB::transaction(function () {
+                app(Periods::class)->holding();
+                usleep(1_000_000);
+                postGrant('ann', 1, 'march');
+            });
+
+            return;
+        }
+
+        test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+        DB::transaction(function () {
+            LedgerTransaction::query()->count();
+            usleep(700_000);
+            postGrant('ann', 1, 'slow');
+        });
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe(4)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when two imports each use the key of the other', function () {
+    postGrant('ann', 1, 'seed');
+    $import = fn (string $ledger, string $key, string $used) => app(Importer::class)->import($ledger, $key, function (Accounts $accounts): array {
+        usleep(500_000);
+
+        return [
+            new Line($accounts->system('opening', 'EUR', allowsNegative: true), -500),
+            new Line($accounts->of(actor('ann'), 'wallet', 'EUR'), 500),
+        ];
+    }, [['key' => $used, 'type' => 'grant']]);
+
+    inParallel(2, function (int $worker) use ($import) {
+        if ($worker === 0) {
+            DB::transaction(fn () => $import('credit', 'a', 'b'));
+
+            return;
+        }
+
+        usleep(200_000);
+        expect(fn () => DB::transaction(fn () => $import('cost', 'b', 'a')))->toThrow(IdempotencyConflict::class);
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe(2)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock on the oldest period when it holds the last posting of the ledger', function () {
+    actor('ann');
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    DB::transaction(fn () => app(Periods::class)->holding());
+
+    inParallel(2, function (int $worker) {
+        if ($worker === 0) {
+            DB::transaction(function () {
+                LedgerHead::query()->lockForUpdate()->findOrFail('credit');
+                usleep(800_000);
+                postGrant('ann', 1, 'february');
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        test()->travelTo(CarbonImmutable::parse('2026-03-01 00:00:01', 'UTC'));
+        DB::transaction(fn () => postGrant('ann', 1, 'march'));
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe(3)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when a transaction closes the period it locked its ledgers in while another opens the next', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    $this->artisan('ledger:close-period')->assertSuccessful();
+    postGrant('ann', 1, 'february');
+
+    inParallel(2, function (int $worker) {
+        if ($worker === 0) {
+            test()->travelTo(CarbonImmutable::parse('2026-02-28 23:59:59', 'UTC'));
+            DB::transaction(function () {
+                app(LedgerWriter::class)->lock('credit');
+                test()->travelTo(CarbonImmutable::parse('2026-03-10 12:00', 'UTC'));
+                usleep(800_000);
+                app(PeriodClose::class)->close(AccountingPeriod::query()->where('starts_on', '2026-02-01')->sole());
+                postGrant('ann', 1, 'closer');
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        test()->travelTo(CarbonImmutable::parse('2026-03-10 12:00', 'UTC'));
+        DB::transaction(fn () => postGrant('ann', 1, 'opener'));
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe(4)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when a transaction closes the oldest period while another locks the same ledger', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    DB::transaction(fn () => app(Periods::class)->holding());
+
+    inParallel(2, function (int $worker) {
+        if ($worker === 0) {
+            test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+            DB::transaction(function () {
+                app(LedgerWriter::class)->lock('credit');
+                test()->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+                usleep(800_000);
+                app(PeriodClose::class)->close(AccountingPeriod::query()->where('starts_on', '2026-01-01')->sole());
+                postGrant('ann', 1, 'closer');
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        DB::transaction(function () {
+            app(LedgerWriter::class)->lock('credit');
+            postGrant('ann', 1, 'waits');
+        });
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe(3)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when a transaction opens the next period while a slow clock waits in the oldest', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    $this->artisan('ledger:close-period')->assertSuccessful();
+    postGrant('ann', 1, 'february');
+
+    inParallel(2, function (int $worker) {
+        if ($worker === 0) {
+            test()->travelTo(CarbonImmutable::parse('2026-02-28 23:59:59', 'UTC'));
+            DB::transaction(function () {
+                app(LedgerWriter::class)->lock('credit');
+                test()->travelTo(CarbonImmutable::parse('2026-03-10 12:00', 'UTC'));
+                usleep(800_000);
+                app(PeriodClose::class)->close(AccountingPeriod::query()->where('starts_on', '2026-02-01')->sole());
+                postGrant('ann', 1, 'closer');
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+        DB::transaction(fn () => postGrant('ann', 1, 'slow'));
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe(4)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when a lock opens a period and closes the one that another ledger is locked in', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    $this->artisan('ledger:close-period')->assertSuccessful();
+    postGrant('ann', 1, 'february');
+
+    inParallel(2, function (int $worker) {
+        if ($worker === 0) {
+            test()->travelTo(CarbonImmutable::parse('2026-03-10 12:00', 'UTC'));
+            DB::transaction(function () {
+                app(LedgerWriter::class)->lock('cost');
+                usleep(800_000);
+                app(PeriodClose::class)->close(AccountingPeriod::query()->where('starts_on', '2026-02-01')->sole());
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        test()->travelTo(CarbonImmutable::parse('2026-02-28 23:59:59', 'UTC'));
+        DB::transaction(fn () => app(LedgerWriter::class)->lock('credit'));
+    });
+
+    expect(AccountingPeriod::query()->orderBy('starts_on')->pluck('status')->all())->toBe([PeriodStatus::Closed, PeriodStatus::Closed, PeriodStatus::Open])
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('keeps one of two transactions whose keys cross on different ledgers', function () {
+    postGrant('ann', 1, 'seed');
+    $onCost = fn (string $key) => app(LedgerWriter::class)->post(new FakePosting([
+        ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -1, 'ledger' => 'cost'],
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => 1, 'ledger' => 'cost'],
+    ], $key, type: 'grant', ledger: 'cost'));
+
+    inParallel(2, function (int $worker) use ($onCost) {
+        try {
+            if ($worker === 0) {
+                DB::transaction(function () use ($onCost) {
+                    app(LedgerWriter::class)->lock('cost');
+                    $onCost('c');
+                    usleep(800_000);
+                    $onCost('b');
+                });
+
+                return;
+            }
+
+            usleep(300_000);
+            DB::transaction(function () {
+                app(LedgerWriter::class)->lock('credit');
+                app(Importer::class)->import('credit', 'import:1', fn (Accounts $accounts): array => [
+                    new Line($accounts->system('opening', 'EUR', allowsNegative: true), -500),
+                    new Line($accounts->of(actor('ann'), 'wallet', 'EUR'), 500),
+                ], array_map(fn (string $key): array => ['key' => $key, 'type' => 'grant'], ['a', 'b', 'c']));
+            });
+        } catch (IdempotencyConflict|DeadlockException) {
+            // One of them claims a key of the other, so it can't succeed. Which error it gets depends on the order.
+        }
+    });
+
+    $posted = LedgerTransaction::query()->where('ledger', 'cost')->orderBy('seq')->pluck('idempotency_key')->all();
+    $imported = ImportedKey::query()->orderBy('idempotency_key')->pluck('idempotency_key')->all();
+
+    expect([$posted, $imported])->toBeIn([[['c', 'b'], []], [[], ['a', 'b', 'c']]])
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when two transactions locked in a closed period open the next one', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    $this->artisan('ledger:close-period')->assertSuccessful();
+    AccountingPeriod::query()->where('starts_on', '>', '2026-01-01')->delete();
+    expect(AccountingPeriod::query()->pluck('status')->all())->toBe([PeriodStatus::Closed]);
+
+    inParallel(2, function (int $worker) {
+        $ledger = ['credit', 'cost'][$worker];
+        test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+        DB::listen(function (QueryExecuted $query) {
+            if (preg_match('/^select .*ledger_periods.*starts_on. <= .*(for share|lock in share mode)/', $query->sql) === 1) {
+                usleep(500_000);
+            }
+        });
+
+        DB::transaction(function () use ($ledger) {
+            app(LedgerWriter::class)->lock($ledger);
+            usleep(300_000);
+            app(LedgerWriter::class)->post(new FakePosting([
+                ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -1, 'ledger' => $ledger],
+                ['code' => 'wallet', 'owner' => 'ann', 'amount' => 1, 'ledger' => $ledger],
+            ], "slow-{$ledger}", type: 'grant', ledger: $ledger));
+        });
+    });
+
+    expect(AccountingPeriod::query()->orderBy('starts_on')->get()->map(fn (AccountingPeriod $period) => $period->starts_on->toDateString())->all())->toBe(['2026-01-01', '2026-02-01'])
+        ->and(LedgerTransaction::query()->count())->toBe(3)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when an older snapshot misses the period that another transaction closes', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    $this->artisan('ledger:close-period')->assertSuccessful();
+    AccountingPeriod::query()->where('starts_on', '>', '2026-01-01')->delete();
+    $onLedger = fn (string $ledger) => app(LedgerWriter::class)->post(new FakePosting([
+        ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -1, 'ledger' => $ledger],
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => 1, 'ledger' => $ledger],
+    ], "on-{$ledger}", type: 'grant', ledger: $ledger));
+
+    inParallel(2, function (int $worker) use ($onLedger) {
+        if ($worker === 0) {
+            test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+            DB::transaction(function () use ($onLedger) {
+                AccountingPeriod::query()->count();
+                usleep(1_200_000);
+                app(LedgerWriter::class)->lock('credit');
+                $onLedger('credit');
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        test()->travelTo(CarbonImmutable::parse('2026-02-28 23:59:59', 'UTC'));
+        DB::transaction(fn () => app(Periods::class)->holding());
+        DB::transaction(function () use ($onLedger) {
+            app(LedgerWriter::class)->lock('cost');
+            test()->travelTo(CarbonImmutable::parse('2026-03-10 12:00', 'UTC'));
+            app(PeriodClose::class)->close(AccountingPeriod::query()->where('starts_on', '2026-02-01')->sole());
+            usleep(1_500_000);
+            $onLedger('cost');
+        });
+    });
+
+    expect(AccountingPeriod::query()->orderBy('starts_on')->pluck('status')->all())->toBe([PeriodStatus::Closed, PeriodStatus::Closed, PeriodStatus::Open])
+        ->and(LedgerTransaction::query()->count())->toBe(3)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when one of two transactions locked in a closed period closes the next one', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    $this->artisan('ledger:close-period')->assertSuccessful();
+    DB::transaction(fn () => app(Periods::class)->holding());
+
+    inParallel(2, function (int $worker) {
+        $ledger = ['cost', 'credit'][$worker];
+        test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+
+        DB::transaction(function () use ($worker, $ledger) {
+            app(LedgerWriter::class)->lock($ledger);
+
+            if ($worker === 0) {
+                test()->travelTo(CarbonImmutable::parse('2026-03-10 12:00', 'UTC'));
+                app(PeriodClose::class)->close(AccountingPeriod::query()->where('starts_on', '2026-02-01')->sole());
+                usleep(1_500_000);
+            } else {
+                usleep(800_000);
+            }
+
+            app(LedgerWriter::class)->post(new FakePosting([
+                ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -1, 'ledger' => $ledger],
+                ['code' => 'wallet', 'owner' => 'ann', 'amount' => 1, 'ledger' => $ledger],
+            ], "on-{$ledger}", type: 'grant', ledger: $ledger));
+        });
+    });
+
+    expect(AccountingPeriod::query()->orderBy('starts_on')->pluck('status')->all())->toBe([PeriodStatus::Closed, PeriodStatus::Closed, PeriodStatus::Open])
+        ->and(LedgerTransaction::query()->count())->toBe(3)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('refuses a key that a posting on another ledger commits while this one waits', function () {
+    postGrant('ann', 1, 'seed');
+    $post = fn (string $ledger) => app(LedgerWriter::class)->post(new FakePosting([
+        ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -1, 'ledger' => $ledger],
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => 1, 'ledger' => $ledger],
+    ], 'shared', type: 'grant', ledger: $ledger));
+
+    inParallel(2, function (int $worker) use ($post) {
+        if ($worker === 0) {
+            DB::transaction(function () use ($post) {
+                $post('cost');
+                usleep(800_000);
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        expect(fn () => $post('credit'))->toThrow(IdempotencyConflict::class);
+    });
+
+    expect(LedgerTransaction::query()->where('idempotency_key', 'shared')->pluck('ledger')->all())->toBe(['cost'])
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
