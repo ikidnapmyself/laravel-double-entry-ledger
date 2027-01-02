@@ -150,8 +150,7 @@ final class LedgerWriter
 
         $ledgers = array_unique($ledgers);
         sort($ledgers, SORT_STRING);
-        [$period, $now] = $this->periods->forPosting();
-        $this->periods->holdOpening();
+        [$period, $now] = $this->periods->forPosting(keepsOpening: true);
 
         foreach ($ledgers as $ledger) {
             $this->ledgers->ensureHead($ledger);

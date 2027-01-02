@@ -6,7 +6,7 @@ All notable changes to this package are listed here. It follows [Semantic Versio
 
 ### Upgrading
 
-Composer's `^0.4` doesn't install this release, so require `^0.5`. Then run `php artisan migrate` before the new code posts anything, because every posting uses the new `ledger_idempotency_keys` table. If you published the migrations, publish them again first. The migration only creates that table, so 0.4.0 keeps working after it. Existing rows and their hashes don't change.
+Composer's `^0.4` doesn't install this release, so require `^0.5`. Then run `php artisan migrate` before the new code posts anything, because it uses the new `ledger_idempotency_keys` and `ledger_locks` tables. If you published the migrations, publish them again first. The migration only creates those tables, so 0.4.0 keeps working after it. Existing rows and their hashes don't change.
 
 Restart every server and queue worker before you run an import. A posting from 0.4.0 doesn't reserve its key.
 

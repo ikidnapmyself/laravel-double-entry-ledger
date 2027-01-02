@@ -9,6 +9,8 @@ use Illuminate\Support\Facades\Schema;
 /**
  * Postings and imports reserve their keys here, so two at once can't claim the same one. Keys used before this table
  * existed need no row, because every claim also looks at the transactions and the imported keys.
+ *
+ * The locks table holds a row to lock for work that no other row stands for, such as opening a period.
  */
 return new class extends Migration
 {
@@ -29,10 +31,15 @@ return new class extends Migration
                 $key->charset('utf8mb4')->collation($connection->isMaria() ? 'utf8mb4_nopad_bin' : 'utf8mb4_0900_bin');
             }
         });
+
+        Schema::create(LedgerDatabase::table('locks'), function (Blueprint $table) {
+            $table->string('name', 64)->primary();
+        });
     }
 
     public function down(): void
     {
+        Schema::dropIfExists(LedgerDatabase::table('locks'));
         Schema::dropIfExists(LedgerDatabase::table('idempotency_keys'));
     }
 };

@@ -21,6 +21,8 @@ use WeakMap;
  */
 final class Periods
 {
+    private const OPENING = 'periods.opening';
+
     /** @var WeakMap<DatabaseTransactionRecord, array{period: AccountingPeriod, at: CarbonImmutable}>|null the period a transaction locked its ledgers in */
     private static ?WeakMap $pinned = null;
 
@@ -62,8 +64,17 @@ final class Periods
         $day = ($at ?? CarbonImmutable::now('UTC'))->utc()->startOfDay();
         $cadence = $this->cadence();
 
-        $last = AccountingPeriod::query()->where('starts_on', '<=', $day->toDateString())->orderByDesc('starts_on')->first()
-            ?? $this->first($cadence->startOf($day), $cadence);
+        $last = self::upTo($day)->first();
+
+        if ($last === null || self::needsOpening($last, $day, $cadence)) {
+            // A transaction that locked its ledgers already keeps others from opening a period.
+            if (self::pinned() === null) {
+                self::lockOpening(exclusive: true);
+            }
+
+            // Another writer may have opened it meanwhile, which MySQL's plain reads miss.
+            $last = self::upTo($day)->sharedLock()->first() ?? $this->open($cadence->startOf($day), $cadence);
+        }
 
         if ($last->ends_on === null && $cadence !== Cadence::None) {
             AccountingPeriod::query()
@@ -78,7 +89,7 @@ final class Periods
                 throw new LogicException('Too many periods to create at once.');
             }
 
-            $last = $this->next($last, $cadence);
+            $last = $this->open($last->ends_on->addDay(), $cadence);
         }
 
         return AccountingPeriod::query()->whereKey($last->id)->sharedLock()->firstOrFail();
@@ -87,15 +98,22 @@ final class Periods
     /**
      * The period a posting goes into, which may be closed, and its time.
      *
+     * @param  bool  $keepsOpening  keeps other writers from opening a period until the transaction ends. One that will
+     *                              hold ledger heads may close its period and open the next, and writers that open one
+     *                              wait for a head.
      * @return array{AccountingPeriod, CarbonImmutable}
      */
-    public function forPosting(): array
+    public function forPosting(bool $keepsOpening = false): array
     {
         $now = CarbonImmutable::now('UTC');
-        $transaction = self::transaction();
-        $pin = $transaction === null ? null : (self::$pinned[$transaction] ?? null);
+        $pin = self::pinned();
 
         if ($pin === null) {
+            if ($keepsOpening) {
+                $day = $now->startOfDay();
+                self::lockOpening(exclusive: self::needsOpening(self::upTo($day)->first(), $day, $this->cadence()));
+            }
+
             return [$this->holding($now), $now];
         }
 
@@ -142,15 +160,6 @@ final class Periods
     }
 
     /**
-     * Keeps other writers from opening a period until the transaction ends. A transaction that closes its own period
-     * may open the next one while it holds ledger heads, which another writer that opens one would wait for.
-     */
-    public function holdOpening(): void
-    {
-        self::oldest()->sharedLock()->firstOrFail();
-    }
-
-    /**
      * Moves a posting up to the period of the ledger's last transaction if that is later, so seq order is period
      * order. That period exists, so this creates none: writers that wait for the ledger's head may hold the lock that
      * creating one needs.
@@ -170,15 +179,13 @@ final class Periods
             return [$period, self::covers($period, CarbonImmutable::now('UTC')) ? $now : $now->max($last->created_at->utc())];
         }
 
-        // An earlier period isn't locked, because a writer that opens a period may hold the oldest one and wait for
-        // this head. A start never changes, so a plain read will do. It misses only a period newer than its snapshot.
-        $startsOn = AccountingPeriod::query()->find($last->period_id)?->starts_on;
+        $later = AccountingPeriod::query()->sharedLock()->findOrFail($last->period_id);
 
-        if ($startsOn !== null && ! $startsOn->gt($period->starts_on)) {
+        if (! $later->starts_on->gt($period->starts_on)) {
             return [$period, $now];
         }
 
-        return [AccountingPeriod::query()->sharedLock()->findOrFail($last->period_id), $now->max($last->created_at->utc())];
+        return [$later, $now->max($last->created_at->utc())];
     }
 
     /**
@@ -191,6 +198,45 @@ final class Periods
         return app('db.transactions')->callbackApplicableTransactions()->first(fn (DatabaseTransactionRecord $transaction): bool => $transaction->connection === $connection);
     }
 
+    /**
+     * @return array{period: AccountingPeriod, at: CarbonImmutable}|null
+     */
+    private static function pinned(): ?array
+    {
+        $transaction = self::transaction();
+
+        return $transaction === null ? null : (self::$pinned[$transaction] ?? null);
+    }
+
+    /**
+     * @return Builder<AccountingPeriod>
+     */
+    private static function upTo(CarbonImmutable $day): Builder
+    {
+        return AccountingPeriod::query()->where('starts_on', '<=', $day->toDateString())->orderByDesc('starts_on');
+    }
+
+    private static function needsOpening(?AccountingPeriod $last, CarbonImmutable $day, Cadence $cadence): bool
+    {
+        return $last === null || ($last->ends_on === null ? $cadence !== Cadence::None : $last->ends_on->toDateString() < $day->toDateString());
+    }
+
+    /**
+     * Writers that open a period take turns on a row of its own, before they lock a period or a ledger's head. A
+     * period's row won't do: postings and closes lock those too, while they hold or wait for a head.
+     */
+    private static function lockOpening(bool $exclusive): void
+    {
+        $lock = fn () => LedgerDatabase::connection()->table(LedgerDatabase::table('locks'));
+
+        if (! $lock()->where('name', self::OPENING)->exists()) {
+            $lock()->upsert([['name' => self::OPENING]], ['name'], ['name']);
+        }
+
+        $row = $lock()->where('name', self::OPENING);
+        ($exclusive ? $row->lockForUpdate() : $row->sharedLock())->first();
+    }
+
     private static function covers(AccountingPeriod $period, CarbonImmutable $at): bool
     {
         $day = $at->utc()->toDateString();
@@ -198,45 +244,11 @@ final class Periods
         return $period->starts_on->toDateString() <= $day && ($period->ends_on === null || $period->ends_on->toDateString() >= $day);
     }
 
-    /**
-     * Creators of a period first lock the oldest one, so they take turns. Otherwise their inserts into the same index
-     * gap deadlock in MySQL. They then wait for a ledger's head, so they must not lock any period that afterLast() can
-     * ask for while it holds that head. It only asks for a later period than another, which the oldest never is.
-     */
-    private function next(AccountingPeriod $previous, Cadence $cadence): AccountingPeriod
+    private function open(CarbonImmutable $startsOn, Cadence $cadence): AccountingPeriod
     {
-        self::oldest()->lockForUpdate()->firstOrFail();
-        $startsOn = $previous->ends_on?->addDay() ?? throw new LogicException('An open-ended period has no next one.');
+        AccountingPeriod::query()->insertOrIgnore($this->row($startsOn, $cadence));
 
-        $existing = AccountingPeriod::query()->where('starts_on', $startsOn->toDateString())->sharedLock()->first();
-
-        if ($existing !== null) {
-            return $existing;
-        }
-
-        AccountingPeriod::query()->insert($this->row($startsOn, $cadence));
-
-        return AccountingPeriod::query()->where('starts_on', $startsOn->toDateString())->lockForUpdate()->firstOrFail();
-    }
-
-    /**
-     * The row that writers who open a period take turns on.
-     *
-     * @return Builder<AccountingPeriod>
-     */
-    private static function oldest(): Builder
-    {
-        return AccountingPeriod::query()->whereKey(AccountingPeriod::query()->orderBy('starts_on')->value('id'));
-    }
-
-    /**
-     * The very first period has no period before it to lock, so a duplicate is the row another writer made.
-     */
-    private function first(CarbonImmutable $startsOn, Cadence $cadence): AccountingPeriod
-    {
-        AccountingPeriod::query()->upsert([$this->row($startsOn, $cadence)], ['starts_on'], ['starts_on']);
-
-        return AccountingPeriod::query()->where('starts_on', $startsOn->toDateString())->lockForUpdate()->firstOrFail();
+        return AccountingPeriod::query()->where('starts_on', $startsOn->toDateString())->sharedLock()->firstOrFail();
     }
 
     /**

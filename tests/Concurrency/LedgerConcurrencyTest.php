@@ -16,6 +16,7 @@ use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
 use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodClose;
 use Ikidnapmyself\DoubleEntryLedger\Periods\Periods;
+use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodStatus;
 use Ikidnapmyself\DoubleEntryLedger\Postings\Importer;
 use Ikidnapmyself\DoubleEntryLedger\Postings\LedgerWriter;
 use Ikidnapmyself\DoubleEntryLedger\Postings\Posting;
@@ -605,5 +606,94 @@ it('does not deadlock when a transaction closes the period it locked its ledgers
     });
 
     expect(LedgerTransaction::query()->count())->toBe(4)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when a transaction closes the oldest period while another locks the same ledger', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    DB::transaction(fn () => app(Periods::class)->holding());
+
+    inParallel(2, function (int $worker) {
+        if ($worker === 0) {
+            test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+            DB::transaction(function () {
+                app(LedgerWriter::class)->lock('credit');
+                test()->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+                usleep(800_000);
+                app(PeriodClose::class)->close(AccountingPeriod::query()->where('starts_on', '2026-01-01')->sole());
+                postGrant('ann', 1, 'closer');
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        DB::transaction(function () {
+            app(LedgerWriter::class)->lock('credit');
+            postGrant('ann', 1, 'waits');
+        });
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe(3)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when a transaction opens the next period while a slow clock waits in the oldest', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    $this->artisan('ledger:close-period')->assertSuccessful();
+    postGrant('ann', 1, 'february');
+
+    inParallel(2, function (int $worker) {
+        if ($worker === 0) {
+            test()->travelTo(CarbonImmutable::parse('2026-02-28 23:59:59', 'UTC'));
+            DB::transaction(function () {
+                app(LedgerWriter::class)->lock('credit');
+                test()->travelTo(CarbonImmutable::parse('2026-03-10 12:00', 'UTC'));
+                usleep(800_000);
+                app(PeriodClose::class)->close(AccountingPeriod::query()->where('starts_on', '2026-02-01')->sole());
+                postGrant('ann', 1, 'closer');
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+        DB::transaction(fn () => postGrant('ann', 1, 'slow'));
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe(4)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when a lock opens a period and closes the one that another ledger is locked in', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    $this->artisan('ledger:close-period')->assertSuccessful();
+    postGrant('ann', 1, 'february');
+
+    inParallel(2, function (int $worker) {
+        if ($worker === 0) {
+            test()->travelTo(CarbonImmutable::parse('2026-03-10 12:00', 'UTC'));
+            DB::transaction(function () {
+                app(LedgerWriter::class)->lock('cost');
+                usleep(800_000);
+                app(PeriodClose::class)->close(AccountingPeriod::query()->where('starts_on', '2026-02-01')->sole());
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        test()->travelTo(CarbonImmutable::parse('2026-02-28 23:59:59', 'UTC'));
+        DB::transaction(fn () => app(LedgerWriter::class)->lock('credit'));
+    });
+
+    expect(AccountingPeriod::query()->orderBy('starts_on')->pluck('status')->all())->toBe([PeriodStatus::Closed, PeriodStatus::Closed, PeriodStatus::Open])
         ->and(app(Verifier::class)->verify())->toBe([]);
 });
