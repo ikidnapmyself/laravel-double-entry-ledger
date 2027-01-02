@@ -14,7 +14,8 @@ final class IdempotencyKeys
      * transactions and the imported keys then see what it committed.
      *
      * Pass every key of a posting or import at once: they're reserved in one order, so two imports that share keys
-     * can't deadlock.
+     * can't deadlock. Transactions that claim each other's keys over several calls still can, but only on different
+     * ledgers, where one of them has to fail anyway.
      *
      * @param  list<string>  $keys
      */

@@ -23,6 +23,7 @@ use Ikidnapmyself\DoubleEntryLedger\Postings\Posting;
 use Ikidnapmyself\DoubleEntryLedger\Postings\Reversals;
 use Ikidnapmyself\DoubleEntryLedger\Tests\Support\FakePosting;
 use Ikidnapmyself\DoubleEntryLedger\Verification\Verifier;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Support\Facades\DB;
 
 beforeEach(function () {
@@ -695,5 +696,45 @@ it('does not deadlock when a lock opens a period and closes the one that another
     });
 
     expect(AccountingPeriod::query()->orderBy('starts_on')->pluck('status')->all())->toBe([PeriodStatus::Closed, PeriodStatus::Closed, PeriodStatus::Open])
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('keeps one of two transactions whose keys cross on different ledgers', function () {
+    postGrant('ann', 1, 'seed');
+    $onCost = fn (string $key) => app(LedgerWriter::class)->post(new FakePosting([
+        ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -1, 'ledger' => 'cost'],
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => 1, 'ledger' => 'cost'],
+    ], $key, type: 'grant', ledger: 'cost'));
+
+    inParallel(2, function (int $worker) use ($onCost) {
+        try {
+            if ($worker === 0) {
+                DB::transaction(function () use ($onCost) {
+                    app(LedgerWriter::class)->lock('cost');
+                    $onCost('c');
+                    usleep(800_000);
+                    $onCost('b');
+                });
+
+                return;
+            }
+
+            usleep(300_000);
+            DB::transaction(function () {
+                app(LedgerWriter::class)->lock('credit');
+                app(Importer::class)->import('credit', 'import:1', fn (Accounts $accounts): array => [
+                    new Line($accounts->system('opening', 'EUR', allowsNegative: true), -500),
+                    new Line($accounts->of(actor('ann'), 'wallet', 'EUR'), 500),
+                ], array_map(fn (string $key): array => ['key' => $key, 'type' => 'grant'], ['a', 'b', 'c']));
+            });
+        } catch (IdempotencyConflict|DeadlockException) {
+            // One of them claims a key of the other, so it can't succeed. Which error it gets depends on the order.
+        }
+    });
+
+    $posted = LedgerTransaction::query()->where('ledger', 'cost')->orderBy('seq')->pluck('idempotency_key')->all();
+    $imported = ImportedKey::query()->orderBy('idempotency_key')->pluck('idempotency_key')->all();
+
+    expect([$posted, $imported])->toBeIn([[['c', 'b'], []], [[], ['a', 'b', 'c']]])
         ->and(app(Verifier::class)->verify())->toBe([]);
 });
