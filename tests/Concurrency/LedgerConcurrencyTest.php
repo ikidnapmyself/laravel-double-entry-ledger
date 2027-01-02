@@ -846,3 +846,28 @@ it('does not deadlock when one of two transactions locked in a closed period clo
         ->and(LedgerTransaction::query()->count())->toBe(3)
         ->and(app(Verifier::class)->verify())->toBe([]);
 });
+
+it('refuses a key that a posting on another ledger commits while this one waits', function () {
+    postGrant('ann', 1, 'seed');
+    $post = fn (string $ledger) => app(LedgerWriter::class)->post(new FakePosting([
+        ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -1, 'ledger' => $ledger],
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => 1, 'ledger' => $ledger],
+    ], 'shared', type: 'grant', ledger: $ledger));
+
+    inParallel(2, function (int $worker) use ($post) {
+        if ($worker === 0) {
+            DB::transaction(function () use ($post) {
+                $post('cost');
+                usleep(800_000);
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        expect(fn () => $post('credit'))->toThrow(IdempotencyConflict::class);
+    });
+
+    expect(LedgerTransaction::query()->where('idempotency_key', 'shared')->pluck('ledger')->all())->toBe(['cost'])
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
