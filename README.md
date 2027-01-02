@@ -115,6 +115,8 @@ DB::transaction(function () use ($writer, $owners, $account, $user, $posting) {
 
 Everything after `lock()` goes into one period. If that period ends meanwhile, a later posting takes the time of the lock, or of the ledger's last posting if that's newer. If the transaction closes the period itself, later postings go into the next one. Without `lock()`, each posting goes by the clock. Such a transaction can deadlock with another writer, at the end of a period or when it writes to several ledgers, and the database then rolls one of them back.
 
+Close earlier periods before calling `lock()`. Closing a period earlier than the transaction's pinned period after `lock()` throws `LogicException`, rather than waiting for a writer in that period that may be waiting for a ledger head you hold. Closing the pinned period itself is still allowed.
+
 A key belongs to one ledger. If two transactions claim the same key on different ledgers at once, one of them fails with `IdempotencyConflict`. If each already holds a key that the other claims next, the database ends one of them with a deadlock error instead. Either way the other one commits, and no key is used twice.
 
 A posting can override `ref()` to link a model, `actor()` to record who asked, and `reason()`.

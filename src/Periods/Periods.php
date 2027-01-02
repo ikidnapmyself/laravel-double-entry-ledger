@@ -205,6 +205,15 @@ final class Periods
         return $transaction === null ? null : (self::$pinned[$transaction] ?? null);
     }
 
+    public static function assertCloseOrder(AccountingPeriod $period): void
+    {
+        $pin = self::pinned();
+
+        if ($pin !== null && $period->starts_on->lt($pin['period']->starts_on)) {
+            throw new LogicException('Close earlier periods before calling LedgerWriter::lock().');
+        }
+    }
+
     /**
      * @return Builder<AccountingPeriod>
      */

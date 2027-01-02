@@ -2,16 +2,19 @@
 
 use Ikidnapmyself\DoubleEntryLedger\Audit\Audit;
 use Ikidnapmyself\DoubleEntryLedger\Chain\Chain;
+use Ikidnapmyself\DoubleEntryLedger\Events\LedgerVerified;
 use Ikidnapmyself\DoubleEntryLedger\Models\AccountingPeriod;
 use Ikidnapmyself\DoubleEntryLedger\Models\AuditEntry;
 use Ikidnapmyself\DoubleEntryLedger\Models\BalanceCheckpoint;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerAccount;
 use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodClose;
+use Ikidnapmyself\DoubleEntryLedger\Periods\Periods;
 use Ikidnapmyself\DoubleEntryLedger\Periods\PeriodStatus;
 use Ikidnapmyself\DoubleEntryLedger\Postings\LedgerWriter;
 use Ikidnapmyself\DoubleEntryLedger\Tests\Support\FakePosting;
 use Ikidnapmyself\DoubleEntryLedger\Verification\Verifier;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 
 function closeSeptember(): void
 {
@@ -62,6 +65,77 @@ it('records who closed the period', function () {
 
     expect($period->closedBy->is(actor('admin')))->toBeTrue()
         ->and(AuditEntry::query()->where('action', 'period.closed')->sole()->actor_id)->toBe((string) actor('admin')->id);
+});
+
+it('refuses to close an earlier period after locking ledgers', function (bool $nested) {
+    $this->travelTo(now()->setDate(2026, 2, 15));
+    postGrant('ann', 1, 'february');
+    $this->travelTo(now()->setDate(2026, 3, 10));
+    DB::transaction(fn () => app(Periods::class)->holding());
+
+    DB::transaction(function () use ($nested) {
+        app(LedgerWriter::class)->lock('credit');
+        $close = fn () => app(PeriodClose::class)->close(period('2026-02-01'));
+
+        expect(fn () => $nested ? DB::transaction($close) : $close())
+            ->toThrow(LogicException::class, 'Close earlier periods before calling LedgerWriter::lock().');
+        expect($close)->toThrow(LogicException::class, 'Close earlier periods before calling LedgerWriter::lock().');
+    });
+
+    expect(period('2026-02-01')->status)->toBe(PeriodStatus::Open)
+        ->and(BalanceCheckpoint::query()->exists())->toBeFalse()
+        ->and(AuditEntry::query()->where('action', PeriodClose::ACTION)->exists())->toBeFalse()
+        ->and(app(Verifier::class)->verify())->toBe([]);
+})->with([false, true]);
+
+it('allows closing an earlier period before locking ledgers', function () {
+    $this->travelTo(now()->setDate(2026, 2, 15));
+    postGrant('ann', 1, 'february');
+    $this->travelTo(now()->setDate(2026, 3, 10));
+    DB::transaction(fn () => app(Periods::class)->holding());
+
+    DB::transaction(function () {
+        app(PeriodClose::class)->close(period('2026-02-01'));
+        app(LedgerWriter::class)->lock('credit');
+        postGrant('ann', 1, 'march');
+    });
+
+    expect(period('2026-02-01')->status)->toBe(PeriodStatus::Closed)
+        ->and(period('2026-03-01')->status)->toBe(PeriodStatus::Open)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('allows closing the pinned period and posting in its successor', function () {
+    $this->travelTo(now()->setDate(2026, 2, 15));
+    postGrant('ann', 1, 'february');
+
+    DB::transaction(function () {
+        app(LedgerWriter::class)->lock('credit');
+        test()->travelTo(now()->setDate(2026, 3, 10));
+        app(PeriodClose::class)->close(period('2026-02-01'));
+        $posting = postGrant('ann', 1, 'march');
+
+        expect($posting->period_id)->toBe(period('2026-03-01')->id);
+    });
+
+    expect(period('2026-02-01')->status)->toBe(PeriodStatus::Closed)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('checks close ordering again if a verification listener locks ledgers', function () {
+    $this->travelTo(now()->setDate(2026, 2, 15));
+    postGrant('ann', 1, 'february');
+    $this->travelTo(now()->setDate(2026, 3, 10));
+    DB::transaction(fn () => app(Periods::class)->holding());
+    Event::listen(LedgerVerified::class, fn () => app(LedgerWriter::class)->lock('credit'));
+
+    DB::transaction(function () {
+        expect(fn () => app(PeriodClose::class)->close(period('2026-02-01')))
+            ->toThrow(LogicException::class, 'Close earlier periods before calling LedgerWriter::lock().');
+    });
+
+    expect(period('2026-02-01')->status)->toBe(PeriodStatus::Open)
+        ->and(BalanceCheckpoint::query()->exists())->toBeFalse();
 });
 
 it('closes and verifies a period with numeric ledger names', function () {
