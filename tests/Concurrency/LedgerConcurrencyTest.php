@@ -24,6 +24,7 @@ use Ikidnapmyself\DoubleEntryLedger\Postings\Reversals;
 use Ikidnapmyself\DoubleEntryLedger\Tests\Support\FakePosting;
 use Ikidnapmyself\DoubleEntryLedger\Verification\Verifier;
 use Illuminate\Database\DeadlockException;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
 
 beforeEach(function () {
@@ -736,5 +737,37 @@ it('keeps one of two transactions whose keys cross on different ledgers', functi
     $imported = ImportedKey::query()->orderBy('idempotency_key')->pluck('idempotency_key')->all();
 
     expect([$posted, $imported])->toBeIn([[['c', 'b'], []], [[], ['a', 'b', 'c']]])
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when two transactions locked in a closed period open the next one', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    $this->artisan('ledger:close-period')->assertSuccessful();
+    AccountingPeriod::query()->where('starts_on', '>', '2026-01-01')->delete();
+    expect(AccountingPeriod::query()->pluck('status')->all())->toBe([PeriodStatus::Closed]);
+
+    inParallel(2, function (int $worker) {
+        $ledger = ['credit', 'cost'][$worker];
+        test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+        DB::listen(function (QueryExecuted $query) {
+            if (preg_match('/^select .*ledger_periods.*starts_on. <= .*(for share|lock in share mode)/', $query->sql) === 1) {
+                usleep(500_000);
+            }
+        });
+
+        DB::transaction(function () use ($ledger) {
+            app(LedgerWriter::class)->lock($ledger);
+            usleep(300_000);
+            app(LedgerWriter::class)->post(new FakePosting([
+                ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -1, 'ledger' => $ledger],
+                ['code' => 'wallet', 'owner' => 'ann', 'amount' => 1, 'ledger' => $ledger],
+            ], "slow-{$ledger}", type: 'grant', ledger: $ledger));
+        });
+    });
+
+    expect(AccountingPeriod::query()->orderBy('starts_on')->get()->map(fn (AccountingPeriod $period) => $period->starts_on->toDateString())->all())->toBe(['2026-01-01', '2026-02-01'])
+        ->and(LedgerTransaction::query()->count())->toBe(3)
         ->and(app(Verifier::class)->verify())->toBe([]);
 });

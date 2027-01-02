@@ -23,6 +23,8 @@ final class Periods
 {
     private const OPENING = 'periods.opening';
 
+    private const ADVANCING = 'periods.advancing';
+
     /** @var WeakMap<DatabaseTransactionRecord, array{period: AccountingPeriod, at: CarbonImmutable}>|null the period a transaction locked its ledgers in */
     private static ?WeakMap $pinned = null;
 
@@ -67,10 +69,9 @@ final class Periods
         $last = self::upTo($day)->first();
 
         if ($last === null || self::needsOpening($last, $day, $cadence)) {
-            // A transaction that locked its ledgers already keeps others from opening a period.
-            if (self::pinned() === null) {
-                self::lockOpening(exclusive: true);
-            }
+            // Transactions that locked their ledgers share the opening lock, and two that waited for an exclusive one
+            // would deadlock. They take turns on a second lock instead.
+            self::lockOpening(exclusive: true, name: self::pinned() === null ? self::OPENING : self::ADVANCING);
 
             // Another writer may have opened it meanwhile, which MySQL's plain reads miss.
             $last = self::upTo($day)->sharedLock()->first() ?? $this->open($cadence->startOf($day), $cadence);
@@ -225,15 +226,15 @@ final class Periods
      * Writers that open a period take turns on a row of its own, before they lock a period or a ledger's head. A
      * period's row won't do: postings and closes lock those too, while they hold or wait for a head.
      */
-    private static function lockOpening(bool $exclusive): void
+    private static function lockOpening(bool $exclusive, string $name = self::OPENING): void
     {
         $lock = fn () => LedgerDatabase::connection()->table(LedgerDatabase::table('locks'));
 
-        if (! $lock()->where('name', self::OPENING)->exists()) {
-            $lock()->upsert([['name' => self::OPENING]], ['name'], ['name']);
+        if (! $lock()->where('name', $name)->exists()) {
+            $lock()->upsert([['name' => $name]], ['name'], ['name']);
         }
 
-        $row = $lock()->where('name', self::OPENING);
+        $row = $lock()->where('name', $name);
         ($exclusive ? $row->lockForUpdate() : $row->sharedLock())->first();
     }
 
