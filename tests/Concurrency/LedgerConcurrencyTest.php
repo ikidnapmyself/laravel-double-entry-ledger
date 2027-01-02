@@ -771,3 +771,44 @@ it('does not deadlock when two transactions locked in a closed period open the n
         ->and(LedgerTransaction::query()->count())->toBe(3)
         ->and(app(Verifier::class)->verify())->toBe([]);
 });
+
+it('does not deadlock when an older snapshot misses the period that another transaction closes', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+    $this->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+    $this->artisan('ledger:close-period')->assertSuccessful();
+    AccountingPeriod::query()->where('starts_on', '>', '2026-01-01')->delete();
+    $onLedger = fn (string $ledger) => app(LedgerWriter::class)->post(new FakePosting([
+        ['code' => 'system.issuance', 'owner' => 'system', 'amount' => -1, 'ledger' => $ledger],
+        ['code' => 'wallet', 'owner' => 'ann', 'amount' => 1, 'ledger' => $ledger],
+    ], "on-{$ledger}", type: 'grant', ledger: $ledger));
+
+    inParallel(2, function (int $worker) use ($onLedger) {
+        if ($worker === 0) {
+            test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+            DB::transaction(function () use ($onLedger) {
+                AccountingPeriod::query()->count();
+                usleep(1_200_000);
+                app(LedgerWriter::class)->lock('credit');
+                $onLedger('credit');
+            });
+
+            return;
+        }
+
+        usleep(300_000);
+        test()->travelTo(CarbonImmutable::parse('2026-02-28 23:59:59', 'UTC'));
+        DB::transaction(fn () => app(Periods::class)->holding());
+        DB::transaction(function () use ($onLedger) {
+            app(LedgerWriter::class)->lock('cost');
+            test()->travelTo(CarbonImmutable::parse('2026-03-10 12:00', 'UTC'));
+            app(PeriodClose::class)->close(AccountingPeriod::query()->where('starts_on', '2026-02-01')->sole());
+            usleep(1_500_000);
+            $onLedger('cost');
+        });
+    });
+
+    expect(AccountingPeriod::query()->orderBy('starts_on')->pluck('status')->all())->toBe([PeriodStatus::Closed, PeriodStatus::Closed, PeriodStatus::Open])
+        ->and(LedgerTransaction::query()->count())->toBe(3)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});

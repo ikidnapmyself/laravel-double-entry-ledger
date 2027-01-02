@@ -23,8 +23,6 @@ final class Periods
 {
     private const OPENING = 'periods.opening';
 
-    private const ADVANCING = 'periods.advancing';
-
     /** @var WeakMap<DatabaseTransactionRecord, array{period: AccountingPeriod, at: CarbonImmutable}>|null the period a transaction locked its ledgers in */
     private static ?WeakMap $pinned = null;
 
@@ -69,9 +67,7 @@ final class Periods
         $last = self::upTo($day)->first();
 
         if ($last === null || self::needsOpening($last, $day, $cadence)) {
-            // Transactions that locked their ledgers share the opening lock, and two that waited for an exclusive one
-            // would deadlock. They take turns on a second lock instead.
-            self::lockOpening(exclusive: true, name: self::pinned() === null ? self::OPENING : self::ADVANCING);
+            self::lock(self::OPENING, exclusive: true);
 
             // Another writer may have opened it meanwhile, which MySQL's plain reads miss.
             $last = self::upTo($day)->sharedLock()->first() ?? $this->open($cadence->startOf($day), $cadence);
@@ -112,7 +108,7 @@ final class Periods
         if ($pin === null) {
             if ($keepsOpening) {
                 $day = $now->startOfDay();
-                self::lockOpening(exclusive: self::needsOpening(self::upTo($day)->first(), $day, $this->cadence()));
+                self::lock(self::OPENING, exclusive: self::needsOpening(self::upTo($day)->first(), $day, $this->cadence()));
             }
 
             return [$this->holding($now), $now];
@@ -125,9 +121,13 @@ final class Periods
         }
 
         // The transaction closed it itself. One period at a time, because a writer waiting for a head may hold any
-        // later one, and nobody else can hold one that this transaction closed.
+        // later one, and nobody else can hold one that this transaction closed. Writers that open the same period
+        // take turns on a lock of its own. With one lock for all, a writer that holds it could wait here for a period
+        // whose closer needs it to open the one after.
         while ($period->status === PeriodStatus::Closed && $period->ends_on !== null) {
-            $period = $this->holding($period->ends_on->addDay());
+            $next = $period->ends_on->addDay();
+            self::lock('periods.'.$next->toDateString(), exclusive: true);
+            $period = AccountingPeriod::query()->where('starts_on', $next->toDateString())->sharedLock()->first() ?? $this->open($next, $this->cadence());
         }
 
         $now = $now->max($period->starts_on->startOfDay());
@@ -223,10 +223,10 @@ final class Periods
     }
 
     /**
-     * Writers that open a period take turns on a row of its own, before they lock a period or a ledger's head. A
-     * period's row won't do: postings and closes lock those too, while they hold or wait for a head.
+     * Writers that open a period take turns on a row in the locks table. A period's row won't do: postings and closes
+     * lock those too, while they hold or wait for a ledger's head.
      */
-    private static function lockOpening(bool $exclusive, string $name = self::OPENING): void
+    private static function lock(string $name, bool $exclusive): void
     {
         $lock = fn () => LedgerDatabase::connection()->table(LedgerDatabase::table('locks'));
 
