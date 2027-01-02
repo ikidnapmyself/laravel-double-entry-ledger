@@ -10,6 +10,7 @@ use Ikidnapmyself\DoubleEntryLedger\Models\LedgerHead;
 use Ikidnapmyself\DoubleEntryLedger\Models\LedgerTransaction;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Database\DatabaseTransactionRecord;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Str;
 use LogicException;
 use WeakMap;
@@ -141,6 +142,15 @@ final class Periods
     }
 
     /**
+     * Keeps other writers from opening a period until the transaction ends. A transaction that closes its own period
+     * may open the next one while it holds ledger heads, which another writer that opens one would wait for.
+     */
+    public function holdOpening(): void
+    {
+        self::oldest()->sharedLock()->firstOrFail();
+    }
+
+    /**
      * Moves a posting up to the period of the ledger's last transaction if that is later, so seq order is period
      * order. That period exists, so this creates none: writers that wait for the ledger's head may hold the lock that
      * creating one needs.
@@ -160,13 +170,15 @@ final class Periods
             return [$period, self::covers($period, CarbonImmutable::now('UTC')) ? $now : $now->max($last->created_at->utc())];
         }
 
-        $later = AccountingPeriod::query()->sharedLock()->findOrFail($last->period_id);
+        // An earlier period isn't locked, because a writer that opens a period may hold the oldest one and wait for
+        // this head. A start never changes, so a plain read will do. It misses only a period newer than its snapshot.
+        $startsOn = AccountingPeriod::query()->find($last->period_id)?->starts_on;
 
-        if (! $later->starts_on->gt($period->starts_on)) {
+        if ($startsOn !== null && ! $startsOn->gt($period->starts_on)) {
             return [$period, $now];
         }
 
-        return [$later, $now->max($last->created_at->utc())];
+        return [AccountingPeriod::query()->sharedLock()->findOrFail($last->period_id), $now->max($last->created_at->utc())];
     }
 
     /**
@@ -193,7 +205,7 @@ final class Periods
      */
     private function next(AccountingPeriod $previous, Cadence $cadence): AccountingPeriod
     {
-        AccountingPeriod::query()->whereKey(AccountingPeriod::query()->orderBy('starts_on')->value('id'))->lockForUpdate()->firstOrFail();
+        self::oldest()->lockForUpdate()->firstOrFail();
         $startsOn = $previous->ends_on?->addDay() ?? throw new LogicException('An open-ended period has no next one.');
 
         $existing = AccountingPeriod::query()->where('starts_on', $startsOn->toDateString())->sharedLock()->first();
@@ -205,6 +217,16 @@ final class Periods
         AccountingPeriod::query()->insert($this->row($startsOn, $cadence));
 
         return AccountingPeriod::query()->where('starts_on', $startsOn->toDateString())->lockForUpdate()->firstOrFail();
+    }
+
+    /**
+     * The row that writers who open a period take turns on.
+     *
+     * @return Builder<AccountingPeriod>
+     */
+    private static function oldest(): Builder
+    {
+        return AccountingPeriod::query()->whereKey(AccountingPeriod::query()->orderBy('starts_on')->value('id'));
     }
 
     /**
