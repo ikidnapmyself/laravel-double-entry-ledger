@@ -13,11 +13,13 @@ final class IdempotencyKeys
      * Waits for any other transaction that is claiming one of the keys, on whichever ledger. Locking reads of the
      * transactions and the imported keys then see what it committed.
      *
+     * Pass every key of a posting or import at once: they're reserved in one order, so two imports that share keys
+     * can't deadlock.
+     *
      * @param  list<string>  $keys
      */
     public static function reserve(array $keys): void
     {
-        // In one order, so two imports that share keys can't deadlock.
         sort($keys, SORT_STRING);
 
         foreach (array_chunk($keys, 500) as $chunk) {

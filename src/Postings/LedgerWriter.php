@@ -61,14 +61,13 @@ final class LedgerWriter
             // The period comes before the head, so a caller that posts to several ledgers can't deadlock with a
             // writer that opens the next period.
             [$period, $now] = $this->periods->forPosting();
-            $this->periods->lockLast($period, $ledger);
             $this->ledgers->ensureHead($ledger);
 
             // Locking the head before the accounts serializes writers per ledger, so account locks can't deadlock.
             $head = LedgerHead::query()->lockForUpdate()->findOrFail($ledger);
             [$period, $now] = $this->periods->afterLast($head, $period, $now);
 
-            IdempotencyKeys::reserve([$posting->idempotencyKey()]);
+            IdempotencyKeys::reserve([$posting->idempotencyKey(), ...($posting instanceof Import ? $posting->usedKeyNames() : [])]);
             $existing = LedgerTransaction::query()->where('idempotency_key', $posting->idempotencyKey())->sharedLock()->first();
 
             if ($existing !== null) {
@@ -152,7 +151,6 @@ final class LedgerWriter
         $ledgers = array_unique($ledgers);
         sort($ledgers, SORT_STRING);
         [$period, $now] = $this->periods->forPosting();
-        $this->periods->lockLast($period, ...$ledgers);
 
         foreach ($ledgers as $ledger) {
             $this->ledgers->ensureHead($ledger);

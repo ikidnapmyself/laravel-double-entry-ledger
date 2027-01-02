@@ -493,3 +493,60 @@ it('does not deadlock when a slow clock is corrected while another writer opens 
     expect(LedgerTransaction::query()->count())->toBe(4)
         ->and(app(Verifier::class)->verify())->toBe([]);
 })->with(['in a posting' => [false], 'in a lock of two ledgers' => [true]]);
+
+it('does not deadlock when a slow clock is corrected in a transaction that read before the last posting', function () {
+    $this->travelTo(CarbonImmutable::parse('2026-01-15 12:00', 'UTC'));
+    postGrant('ann', 1, 'january');
+
+    inParallel(2, function (int $worker) {
+        if ($worker === 0) {
+            usleep(200_000);
+            test()->travelTo(CarbonImmutable::parse('2026-02-10 12:00', 'UTC'));
+            postGrant('ann', 1, 'february');
+            test()->travelTo(CarbonImmutable::parse('2026-03-01 00:00:01', 'UTC'));
+            DB::transaction(function () {
+                app(Periods::class)->holding();
+                usleep(1_000_000);
+                postGrant('ann', 1, 'march');
+            });
+
+            return;
+        }
+
+        test()->travelTo(CarbonImmutable::parse('2026-01-31 23:59:59', 'UTC'));
+        DB::transaction(function () {
+            LedgerTransaction::query()->count();
+            usleep(700_000);
+            postGrant('ann', 1, 'slow');
+        });
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe(4)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});
+
+it('does not deadlock when two imports each use the key of the other', function () {
+    postGrant('ann', 1, 'seed');
+    $import = fn (string $ledger, string $key, string $used) => app(Importer::class)->import($ledger, $key, function (Accounts $accounts): array {
+        usleep(500_000);
+
+        return [
+            new Line($accounts->system('opening', 'EUR', allowsNegative: true), -500),
+            new Line($accounts->of(actor('ann'), 'wallet', 'EUR'), 500),
+        ];
+    }, [['key' => $used, 'type' => 'grant']]);
+
+    inParallel(2, function (int $worker) use ($import) {
+        if ($worker === 0) {
+            DB::transaction(fn () => $import('credit', 'a', 'b'));
+
+            return;
+        }
+
+        usleep(200_000);
+        expect(fn () => DB::transaction(fn () => $import('cost', 'b', 'a')))->toThrow(IdempotencyConflict::class);
+    });
+
+    expect(LedgerTransaction::query()->count())->toBe(2)
+        ->and(app(Verifier::class)->verify())->toBe([]);
+});

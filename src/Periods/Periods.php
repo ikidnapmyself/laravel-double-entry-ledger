@@ -141,30 +141,9 @@ final class Periods
     }
 
     /**
-     * Locks the periods of the ledgers' last transactions if they are later, before the ledgers' heads. A slow clock
-     * moves a posting there, and waiting for a period while holding a head can deadlock with a writer that opens the
-     * next one. afterLast() checks again once the head is locked.
-     */
-    public function lockLast(AccountingPeriod $period, string ...$ledgers): void
-    {
-        $last = array_map(fn (string $ledger): mixed => LedgerTransaction::query()->where('ledger', $ledger)->orderByDesc('seq')->value('period_id'), $ledgers);
-
-        // Found without a lock and then locked by key, because a locked range would block the next period's insert.
-        $later = AccountingPeriod::query()
-            ->whereKey(array_unique(array_filter($last)))
-            ->where('starts_on', '>', $period->starts_on->toDateString())
-            ->orderBy('starts_on')
-            ->pluck('id');
-
-        foreach ($later as $id) {
-            AccountingPeriod::query()->whereKey($id)->sharedLock()->firstOrFail();
-        }
-    }
-
-    /**
      * Moves a posting up to the period of the ledger's last transaction if that is later, so seq order is period
-     * order. That period exists, so this creates none: that would lock the period before it, which writers waiting
-     * for the ledger's head hold.
+     * order. That period exists, so this creates none: writers that wait for the ledger's head may hold the lock that
+     * creating one needs.
      *
      * @return array{AccountingPeriod, CarbonImmutable}
      */
@@ -208,15 +187,16 @@ final class Periods
     }
 
     /**
-     * Creators of the next period first lock the one before it, so they take turns. Otherwise their inserts
-     * into the same index gap deadlock in MySQL.
+     * Creators of a period first lock the oldest one, so they take turns. Otherwise their inserts into the same index
+     * gap deadlock in MySQL. They then wait for a ledger's head, so they must not lock any period that afterLast() can
+     * ask for while it holds that head. It only asks for a later period than another, which the oldest never is.
      */
     private function next(AccountingPeriod $previous, Cadence $cadence): AccountingPeriod
     {
-        AccountingPeriod::query()->whereKey($previous->id)->lockForUpdate()->firstOrFail();
+        AccountingPeriod::query()->whereKey(AccountingPeriod::query()->orderBy('starts_on')->value('id'))->lockForUpdate()->firstOrFail();
         $startsOn = $previous->ends_on?->addDay() ?? throw new LogicException('An open-ended period has no next one.');
 
-        $existing = AccountingPeriod::query()->where('starts_on', $startsOn->toDateString())->lockForUpdate()->first();
+        $existing = AccountingPeriod::query()->where('starts_on', $startsOn->toDateString())->sharedLock()->first();
 
         if ($existing !== null) {
             return $existing;
